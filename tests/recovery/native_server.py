@@ -9,6 +9,7 @@ from pathlib import Path
 import os
 import re
 import secrets
+import select
 import signal
 import socket
 import struct
@@ -19,7 +20,7 @@ from threading import Barrier
 from uuid import UUID
 
 import psycopg
-from psycopg.pq import DiagnosticField, ExecStatus, TransactionStatus
+from psycopg.pq import DiagnosticField, ExecStatus, PollingStatus, TransactionStatus
 
 from postgres_copy import check_copy_protocol
 
@@ -229,26 +230,139 @@ def run_password_login(binary, work):
             assert cursor.fetchone() == (1,)
 
 
+def check_login_changes(admin, port, password):
+    # Let libpq handle SCRAM. Peek at AuthenticationSASLContinue (11) before
+    # it sends the proof, or AuthenticationSASLFinal (12) after verification.
+    def login_at(stage, change, options=""):
+        info = psycopg.conninfo.make_conninfo(host="127.0.0.1", port=port, user="app_login", password=password,
+                                             dbname="test", sslmode="disable", gssencmode="disable", options=options)
+        client = psycopg.pq.PGconn.connect_start(info.encode())
+        changed = False
+        try:
+            while True:
+                status = client.connect_poll()
+                if status in (PollingStatus.OK, PollingStatus.FAILED):
+                    assert changed, client.error_message
+                    if status == PollingStatus.OK:
+                        return client.backend_pid, ""
+                    return None, client.error_message.decode()
+                if status == PollingStatus.WRITING:
+                    assert select.select([], [client.socket], [], 5)[1]
+                    continue
+                assert select.select([client.socket], [], [], 5)[0]
+                if not changed:
+                    with socket.fromfd(client.socket, socket.AF_INET, socket.SOCK_STREAM) as sock:
+                        header = sock.recv(9, socket.MSG_PEEK)
+                    if header[:1] == b"R" and int.from_bytes(header[5:9], "big") == stage:
+                        change()
+                        changed = True
+        finally:
+            client.finish()
+
+    full = 'too many connections for role "app_login"'
+    admin.execute("ALTER ROLE app_login CONNECTION LIMIT 0")
+    pid, error = login_at(11, lambda: admin.execute("ALTER ROLE app_login CONNECTION LIMIT -1"))
+    assert pid, error
+    _, error = login_at(11, lambda: admin.execute("ALTER ROLE app_login CONNECTION LIMIT 0"))
+    assert full in error, error
+    pid, error = login_at(11, lambda: admin.execute("ALTER ROLE app_login SUPERUSER"),
+                          options="-c track_activities=off")
+    assert pid, error
+    _, error = login_at(11, lambda: admin.execute("ALTER ROLE app_login NOSUPERUSER"))
+    assert full in error, error
+    _, error = login_at(11, lambda: admin.execute("ALTER ROLE app_login NOLOGIN"))
+    assert "login role changed during authentication" in error, error
+    admin.execute("ALTER ROLE app_login LOGIN CONNECTION LIMIT -1")
+    _, error = login_at(11, lambda: admin.execute("ALTER ROLE app_login PASSWORD NULL"))
+    assert "login role changed during authentication" in error, error
+    admin.execute(f"ALTER ROLE app_login PASSWORD '{password}'")
+
+    # Race the commit against startup parameter validation. A successful
+    # session must already be visible after COMMIT, before the client closes.
+    def commit_limit():
+        admin.execute("COMMIT")
+        for row in admin.execute("SELECT pid FROM pg_stat_activity WHERE usename = 'app_login'"):
+            published.add(row[0])
+
+    for _ in range(4):
+        admin.execute("ALTER ROLE app_login CONNECTION LIMIT -1")
+        admin.execute("BEGIN")
+        admin.execute("ALTER ROLE app_login CONNECTION LIMIT 0")
+        published = set()
+        pid, error = login_at(12, commit_limit, options="-cTimeZone=Zulu " * 600)
+        if pid:
+            assert pid in published, (pid, published)
+        else:
+            assert full in error, error
+    admin.execute("ALTER ROLE app_login CONNECTION LIMIT -1")
+
+
 def run_role_login(binary, work):
     directory = work / "role-login"
     log = work / "role-login.log"
     bootstrap, root, first, second = (secrets.token_hex(16) for _ in range(4))
 
-    def fresh(port, password, user="app_login"):
+    def fresh(port, password, user="app_login", **startup):
         return psycopg.connect(host="127.0.0.1", port=port, user=user, password=password,
-                               dbname="test", sslmode="disable", autocommit=True, connect_timeout=3)
+                               dbname="test", sslmode="disable", autocommit=True, connect_timeout=3, **startup)
 
-    def rejected(port, password, user="app_login"):
+    def rejected(port, password, user="app_login", message="authentication failed", **startup):
         try:
-            fresh(port, password, user).close()
+            fresh(port, password, user, **startup).close()
         except psycopg.OperationalError as error:
-            assert "authentication failed" in str(error), error
+            assert message in str(error), error
         else:
             raise AssertionError(f"unexpected login as {user}")
 
     def check_identity(client):
         assert client.execute("SELECT current_user, session_user").fetchone() == ("app_login", "app_login")
         assert client.info.parameter_status("session_authorization") == "app_login"
+
+    def check_limits(admin, port):
+        full = 'too many connections for role "app_login"'
+        admin.execute(f"CREATE ROLE peer LOGIN CONNECTION LIMIT 1 PASSWORD '{second}'")
+        admin.execute(f"CREATE ROLE exempt SUPERUSER LOGIN CONNECTION LIMIT 0 PASSWORD '{second}'")
+        # Even idle sessions opened while unlimited count after ALTER ROLE.
+        with closing(fresh(port, first)) as idle, closing(fresh(port, first)):
+            admin.execute("ALTER ROLE app_login CONNECTION LIMIT 1")
+            rejected(port, first, message=full)
+            rejected(port, second)
+            with closing(fresh(port, second, "peer")), closing(fresh(port, second, "exempt")):
+                rejected(port, second, "peer", 'too many connections for role "peer"')
+                check_identity(idle)
+        admin.execute("ALTER ROLE app_login CONNECTION LIMIT 0")
+        rejected(port, first, message=full)
+        admin.execute("ALTER ROLE app_login CONNECTION LIMIT 1")
+        rejected(port, first, message="client_encoding", options="-c client_encoding=unknown")
+
+        def compete(_):
+            ready.wait()
+            try:
+                return fresh(port, first)
+            except psycopg.OperationalError as error:
+                assert full in str(error), error
+                return None
+
+        # Hold winners open without issuing a query until every login has finished.
+        ready = Barrier(8, timeout=5)
+        with ThreadPoolExecutor(max_workers=ready.parties) as pool:
+            for attempt in range(4):
+                with ExitStack() as stack:
+                    winners = [stack.enter_context(closing(c)) for c in pool.map(compete, range(ready.parties))
+                               if c is not None]
+                    assert len(winners) == 1, len(winners)
+                    assert admin.execute("SELECT pid FROM pg_stat_activity WHERE usename = 'app_login'").fetchall() == [
+                        (winners[0].info.backend_pid,)]
+                    if attempt % 2:
+                        # Lose the TCP connection without a Terminate message.
+                        with socket.fromfd(winners[0].fileno(), socket.AF_INET, socket.SOCK_STREAM) as sock:
+                            sock.shutdown(socket.SHUT_RDWR)
+                deadline = time.monotonic() + 5
+                while admin.execute("SELECT 1 FROM pg_stat_activity WHERE usename = 'app_login'").fetchone():
+                    assert time.monotonic() < deadline, "disconnected session retained a slot"
+                    time.sleep(0.01)
+        admin.execute("ALTER ROLE app_login CONNECTION LIMIT -1")
+        admin.execute("DROP ROLE peer, exempt")
 
     with server(binary, directory, bootstrap, log, stop=signal.SIGTERM) as port:
         with closing(connect(port, bootstrap)) as admin:
@@ -259,6 +373,8 @@ def run_role_login(binary, work):
             admin.execute("ROLLBACK")
             rejected(port, first)
             admin.execute(f"CREATE ROLE app_login LOGIN PASSWORD '{first}'")
+            check_login_changes(admin, port, first)
+            check_limits(admin, port)
             with closing(fresh(port, first)) as user:
                 check_identity(user)
                 for query in ("SET ROLE root", "SET SESSION AUTHORIZATION root", "SELECT rolpassword FROM pg_authid"):

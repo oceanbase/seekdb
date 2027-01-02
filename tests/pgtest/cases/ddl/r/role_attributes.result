@@ -1,7 +1,17 @@
+rolconnlimit
+-1
+rolconnlimit
+-1
+session_user	current_user
+limited	db_builder
+current_user
+limited
 rolcreatedb	rolcreaterole	rolreplication	rolbypassrls	rolcanlogin
 f	t	f	t	t
 rolcreatedb	rolcreaterole	rolreplication	rolbypassrls	rolcanlogin
 t	t	f	t	f
+rolconnlimit
+0
 datname	owner
 attr_db	db_builder
 local_owner

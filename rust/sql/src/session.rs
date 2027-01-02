@@ -479,24 +479,7 @@ impl Session {
         ObjectNames::new(Some(Labels::Live(access)))
     }
 
-    pub fn register_backend(&mut self, pid: i32) {
-        // Startup can open the database before pgwire assigns its backend PID.
-        // Never publish the temporary session ID as a backend.
-        self.client_id = pid as u32;
-        self.state.register_backend(pid as u32, "");
-        self.backend_activity = Some(Arc::default());
-        self.publish_backend();
-    }
-
-    fn publish_backend(&self) {
-        if let (Some(connection), Some(active)) = (&self.instance.connection, &self.backend_activity) {
-            self.instance.backends.register(
-                self.client_id as i32, connection, self.settings.session_user(), active.clone(),
-            );
-        }
-    }
-
-    pub fn startup_parameter(&mut self, name: &str, text: &str) -> error::Result<()> {
+    fn startup_parameter(&mut self, name: &str, text: &str) -> error::Result<()> {
         let key = Self::session_key(name.as_bytes())?;
         self.check_parameter_access(key)?;
         let value = Self::parse_parameter(&self.settings, key, text)?;
@@ -525,28 +508,35 @@ impl Session {
     }
 
     pub fn start(&mut self, database: Option<&str>) -> error::Result<()> {
-        self.start_login(database, None)
+        self.start_login(database, None, &[])
     }
 
-    pub fn start_login(&mut self, database: Option<&str>, login: Option<&LoginRole>) -> error::Result<()> {
-        if self.instance.connection.is_none() {
-            let name = database.unwrap_or(catalog::DEFAULT_DATABASE);
-            let connection = match self.instance.directory.connect(self.instance.engine().as_ref(), name) {
-                Err(catalog::Error::DatabaseNotFound) => return Err(sql_error::Diagnostic::error(
-                    sql_error::SqlState::INVALID_CATALOG_NAME, format!("database {name:?} does not exist"),
-                ).into()),
-                result => result?,
-            };
-            let engine = self.instance.engine();
-            let snapshot = engine.snapshot(None)?;
-            if let Some(LoginRole(login)) = login {
-                // A rename, DROP/CREATE or password change during SCRAM invalidates the challenge.
-                if ClusterCatalog.login_role(&snapshot, &login.name)?.as_ref() != Some(login) {
+    pub fn start_login(
+        &mut self, database: Option<&str>, login: Option<(&LoginRole, i32)>, parameters: &[(String, String)],
+    ) -> error::Result<()> {
+        if self.instance.connection.is_some() {
+            return Ok(());
+        }
+        let name = database.unwrap_or(catalog::DEFAULT_DATABASE);
+        let connection = match self.instance.directory.connect(self.instance.engine().as_ref(), name) {
+            Err(catalog::Error::DatabaseNotFound) => return Err(sql_error::Diagnostic::error(
+                sql_error::SqlState::INVALID_CATALOG_NAME, format!("database {name:?} does not exist"),
+            ).into()),
+            result => result?,
+        };
+        loop {
+            let snapshot = self.instance.engine().snapshot(None)?;
+            let admission = if let Some((LoginRole(login), pid)) = login {
+                let Some(role) = ClusterCatalog.login_role(&snapshot, &login.name)?
+                    .filter(|role| role.same_identity(login)) else {
                     return Err(sql_error::Diagnostic::error(sql_error::SqlState::INSUFFICIENT_PRIVILEGE,
                         "login role changed during authentication").into());
-                }
-                self.settings.set_login(login.id, login.name.clone(), login.superuser);
-            }
+                };
+                self.settings.set_login(role.id, role.name.clone(), role.superuser);
+                Some((role, pid))
+            } else {
+                None
+            };
             let defaults = connection.catalog().login_defaults(&snapshot, self.settings.session_user())?;
             for (source, values) in [
                 (variables::Source::Global, defaults.global),
@@ -560,11 +550,30 @@ impl Session {
                     self.settings.apply_default(source, key, value);
                 }
             }
-            let database = connection.catalog().database_oid().0;
-            self.instance.engine = Arc::new(self.instance.engine.bind(database));
-            self.instance.connection = Some(Arc::new(connection));
-            self.publish_backend();
+            for (name, value) in parameters {
+                self.startup_parameter(name, value)?;
+            }
+            if let Some((role, pid)) = admission {
+                let activity = Arc::default();
+                if !self.instance.backends.try_register(
+                    pid, &connection, &role, &snapshot, Arc::clone(&activity),
+                )? {
+                    if (self.disconnected)() {
+                        return Err(executor::ReadInterruption::Cancelled.into());
+                    }
+                    // A privilege change also invalidates startup parameter checks.
+                    self.settings = SessionSettings::inherit(self.config.snapshot());
+                    continue;
+                }
+                self.client_id = pid as u32;
+                self.state.register_backend(pid as u32, "");
+                self.backend_activity = Some(activity);
+            }
+            break;
         }
+        let database = connection.catalog().database_oid().0;
+        self.instance.engine = Arc::new(self.instance.engine.bind(database));
+        self.instance.connection = Some(Arc::new(connection));
         Ok(())
     }
 
