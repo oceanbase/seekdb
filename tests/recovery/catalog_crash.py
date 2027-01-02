@@ -376,7 +376,12 @@ def check_actions(binary, root):
     # A secondary lookup must use the same locator layout as the recovered
     # primary root, including when a rewrite is interrupted before publication.
     composite = drop_key + ", ADD PRIMARY KEY(v,id)"
+    leaf_reindex = "REINDEX INDEX early_pkey"
     primary_cases = [
+        (("CREATE TABLE events(id int PRIMARY KEY, v int) PARTITION BY RANGE(id)", leaf,
+          "CREATE TABLE late PARTITION OF events DEFAULT",
+          "CREATE UNIQUE INDEX early_value ON early(v)",
+          "INSERT INTO events VALUES(1,22),(3,44),(11,55)"), leaf_reindex),
         (base, drop_key),
         (base + (drop_key,), "ALTER TABLE events ADD PRIMARY KEY(v)"),
         (base, drop_key + ", ADD PRIMARY KEY(v)"),
@@ -485,6 +490,7 @@ def check_actions(binary, root):
         # pgtest ddl.rollback_* covers savepoints and transaction rollback.
         # Here the clean commit is the oracle for each injected crash.
         visits_expected = {
+            leaf_reindex: (2, 0, 0),
             batch: (2, 0, 0), using_batch: (2, 0, 0), indexed_cast: (2, 0, 0),
             recursive_batch: (2, 0, 0), validate_batch: (0, 2, 0),
             backfill_batch: (0, 0, 2), inline: (0, 0, 2),
@@ -543,6 +549,15 @@ def check_actions(binary, root):
                         db.execute("UPDATE events SET v=55 WHERE v=33")
                         assert db.execute("SELECT id FROM events WHERE v=33").fetchall() == []
                         assert db.execute("SELECT id FROM events WHERE v=55").fetchall() == [(1,)]
+                    if sql == leaf_reindex:
+                        assert db.execute("SELECT * FROM early ORDER BY id").fetchall() == [(1, 22), (3, 44)]
+                        assert db.execute("SELECT * FROM late").fetchall() == [(11, 55)]
+                        try:
+                            db.execute("INSERT INTO events VALUES(1,66)")
+                        except psycopg.errors.UniqueViolation:
+                            pass
+                        else:
+                            raise AssertionError((sql, phase, "duplicate key accepted"))
                     if sql.startswith("REINDEX INDEX"):
                         assert db.execute("SELECT id FROM events WHERE v=22").fetchall() == [(1,)]
                         db.execute("INSERT INTO events VALUES(2,33)")

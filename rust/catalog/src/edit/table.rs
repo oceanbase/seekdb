@@ -45,6 +45,15 @@ impl TableEdit {
         Ok(self.table.indexes.remove(slot).tablet)
     }
 
+    pub fn is_clustered_primary(&self, id: Oid) -> bool {
+        self.table.primary_index_oid == Some(id)
+    }
+
+    pub fn replace_primary_root(&mut self, root: TabletId) -> Result<TabletId, Error> {
+        self.advance_index_revision()?;
+        Ok(std::mem::replace(&mut self.table.tablet, root))
+    }
+
     pub fn replace_tablets(&mut self, tablets: &[TabletId]) -> Result<(), Error> {
         let [base, indexes @ ..] = tablets else {
             return Err(Error::InvalidCatalog);

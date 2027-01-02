@@ -653,7 +653,7 @@ impl Access<'_> {
             let actor = relation.policy_actor(self.actor()?, None)?;
             let action = kind.map(views::privilege).unwrap_or_default();
             Ok(ModifyTarget::Table(self.resolver()?.secure_write(
-                relation.open_for_write(self.path)?, actor, action, self.row_security(),
+                relation.open_for_write(self.resolver()?)?, actor, action, self.row_security(),
             )?))
         })?
             .ok_or_else(|| crate::diagnostic::missing_relation(name.table))?;

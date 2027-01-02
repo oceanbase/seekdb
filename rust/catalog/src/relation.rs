@@ -683,11 +683,30 @@ impl Relation {
         &self.indexes[..self.readable_indexes]
     }
 
+    // Rebuilding a clustered leaf key replaces the heap too. Only index
+    // changes preserve the prepared revision (unlike TRUNCATE or ALTER).
+    pub(crate) fn prior_primary_root(&self, view: Reader<'_>) -> Result<Option<Class>> {
+        if self.primary_index_oid.is_none() || self.prepared_revision == self.revision {
+            return Ok(None);
+        }
+        let Some(prior) = view.get::<Class>(self.oid())? else { return Ok(None) };
+        let same_layout = prior._revision.checked_sub(prior._index_revisions)
+            == Some(self.prepared_revision.get().try_into()?);
+        Ok((prior.relispartition != 0 && same_layout && prior.root(view.db)? != self.leaf()?.base.tablet)
+            .then_some(prior))
+    }
+
     // A build can include its owner's earlier changes. Readers pinned
     // before publication need the old heap, even if the new index's build
     // marker predates their snapshot. REINDEX keeps the OID but swaps roots.
     pub(crate) fn restrict_scan_indexes(&mut self, view: Reader<'_>) -> Result<()> {
         if self.oid() < Oid(crate::FIRST) { return Ok(()); }
+        if let Some(prior) = self.prior_primary_root(view)? {
+            let old = view.cached_relation(&prior, || view.open(&prior))?;
+            self.descriptor = old.descriptor;
+            self.readable_indexes = old.readable_indexes;
+            return Ok(());
+        }
         for (slot, index) in self.indexes().iter().enumerate() {
             let target = &self.leaf()?.indexes[slot];
             if target.tablet == self.leaf()?.base.tablet { continue; }

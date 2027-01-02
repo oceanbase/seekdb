@@ -97,10 +97,36 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.retire(&retired)
     }
 
+    fn rebuild_leaf_primary(
+        &self, catalog: &CatalogEdit<'_>, mut edit: TableEdit,
+    ) -> error::Result<()> {
+        // The clustered primary key and the row share one root. Secondary
+        // indexes address rows by that same key, so keep their roots live and
+        // exclude them from the copy destination.
+        let schema = edit.table().schema().clone();
+        let source = edit.table().clone().into_descriptor()?.in_schema(&edit.namespace);
+        let root = self.stage_table_roots(catalog, &schema, 0)?[0];
+        let old = edit.replace_primary_root(root)?;
+        let mut target = edit.table().clone();
+        target.indexes.clear();
+        let target = target.into_descriptor()?.in_schema(&edit.namespace);
+        catalog.stage_table(edit, TableChange::Storage)?;
+        self.copy_rows(crate::rewrite::RowWork {
+            source, target, schema, action: crate::table::layout::StorageAction::Rewrite,
+            retired: vec![old], checks: Vec::new(), transforms: Default::default(),
+            generated: Vec::new(), identities: Vec::new(),
+        }, true)
+    }
+
     pub(crate) fn reindex(&self, name: TableName<'_>) -> error::Result<()> {
         self.execute(|catalog| {
             for (edit, id) in catalog.lock_reindex(name)? {
-                self.rebuild_secondary_indexes(&catalog, edit, &[id])?;
+                // Deferred primary keys own independent index roots.
+                if edit.is_clustered_primary(id) {
+                    self.rebuild_leaf_primary(&catalog, edit)?;
+                } else {
+                    self.rebuild_secondary_indexes(&catalog, edit, &[id])?;
+                }
             }
             Ok(())
         })

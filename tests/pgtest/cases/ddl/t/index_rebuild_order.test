@@ -29,18 +29,64 @@ DROP TABLE order_heap;
 DROP ROLE heap_reader;
 CREATE TABLE re_parent(i int PRIMARY KEY) PARTITION BY RANGE(i);
 CREATE TABLE re_child PARTITION OF re_parent FOR VALUES FROM (0) TO (10);
-INSERT INTO re_parent VALUES (4),(5);
+CREATE TABLE re_sibling PARTITION OF re_parent FOR VALUES FROM (10) TO (20);
+INSERT INTO re_parent VALUES (4),(5),(14);
 CREATE INDEX re_ix ON re_parent((i+1)) WHERE i>1;
 --error 0A000
 REINDEX TABLE re_parent;
 --error 0A000
 REINDEX INDEX re_parent_pkey;
 --error 0A000
-REINDEX INDEX re_child_pkey;
+REINDEX INDEX CONCURRENTLY re_child_pkey;
 --error 0A000
 REINDEX INDEX CONCURRENTLY re_ix;
 --let $leaf = `SELECT indexrelid FROM pg_index WHERE indrelid='re_child'::regclass AND NOT indisprimary`
 --let $old_file = `SELECT pg_relation_filenode($leaf)`
+-- The clustered key shares the leaf's file. Keep the index OID and
+-- every other root, including this partition's secondary index.
+--let $base = `SELECT pg_relation_filenode('re_child'::regclass)`
+--let $sibling = `SELECT pg_relation_filenode('re_sibling'::regclass)`
+--let $pk = `SELECT oid FROM pg_class WHERE relname='re_child_pkey'`
+BEGIN;
+REINDEX INDEX re_child_pkey;
+if ($base == `SELECT pg_relation_filenode('re_child'::regclass)`) {
+  --die primary root was not replaced
+}
+--error 23505
+INSERT INTO re_parent VALUES (4);
+ROLLBACK;
+if ($base != `SELECT pg_relation_filenode('re_child'::regclass)`) {
+  --die failed transaction did not restore primary root
+}
+REINDEX INDEX public.re_child_pkey;
+--let $new = `SELECT pg_relation_filenode('re_child'::regclass)`
+if ($base == $new) {
+  --die committed rebuild did not replace primary root
+}
+if ($old_file != `SELECT pg_relation_filenode($leaf)`) {
+  --die primary rebuild replaced the secondary index
+}
+if ($sibling != `SELECT pg_relation_filenode('re_sibling'::regclass)`) {
+  --die primary rebuild changed sibling root
+}
+SELECT i FROM re_parent ORDER BY i;
+SELECT i FROM re_child ORDER BY i;
+--error 23505
+INSERT INTO re_child VALUES (5);
+INSERT INTO re_parent VALUES (6);
+--kill
+--start
+if ($new != `SELECT pg_relation_filenode('re_child'::regclass)`) {
+  --die rebuilt primary root not recovered
+}
+if ($pk != `SELECT oid FROM pg_class WHERE relname='re_child_pkey'`) {
+  --die primary index OID changed
+}
+--error 23505
+INSERT INTO re_parent VALUES (6);
+INSERT INTO re_child VALUES (7);
+SELECT i FROM re_child ORDER BY i;
+SELECT i FROM re_sibling ORDER BY i;
 REINDEX INDEX re_ix;
 if ($old_file == `SELECT pg_relation_filenode($leaf)`) {
   --die REINDEX did not rebuild the secondary index on the partition
@@ -51,3 +97,22 @@ CREATE TABLE deferred_key(i int PRIMARY KEY DEFERRABLE);
 --error 0A000
 REINDEX INDEX deferred_key_pkey;
 DROP TABLE deferred_key;
+
+-- A deferred leaf key has an independent root. The heap must stay put.
+CREATE TABLE def_p (i int PRIMARY KEY DEFERRABLE) PARTITION BY RANGE(i);
+CREATE TABLE def_c PARTITION OF def_p DEFAULT;
+INSERT INTO def_p VALUES (1),(2);
+--let $base = `SELECT pg_relation_filenode('def_c'::regclass)`
+--let $key = `SELECT pg_relation_filenode('def_c_pkey'::regclass)`
+REINDEX INDEX def_c_pkey;
+if ($base != `SELECT pg_relation_filenode('def_c'::regclass)`) {
+  --die deferred key rebuild replaced heap
+}
+if ($key == `SELECT pg_relation_filenode('def_c_pkey'::regclass)`) {
+  --die deferred key was not rebuilt
+}
+--error 23505
+INSERT INTO def_p VALUES (1);
+INSERT INTO def_p VALUES (3);
+SELECT i FROM def_c ORDER BY i;
+DROP TABLE def_p;
