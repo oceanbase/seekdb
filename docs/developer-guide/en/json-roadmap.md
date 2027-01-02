@@ -2068,6 +2068,231 @@ further measurement beyond field lookup.
   the existing pg024_transactions_trigger_statement_snapshot
   failure (30 of 31 passed). The external pipeline is pending.
 
+### JSONB comparison, grouping and catalog reads
+
+A scan in a transaction that created its table spent time reopening
+type declarations. For an eight-row stored-path sum, a diagnostic
+read trace showed 18 reads each of two pg_type blocks. The transaction
+now checks its existing catalog invalidations under the publication
+guard. An unaffected slot is reusable only within the snapshot's
+version fence. A retired owner, a changed slot or a newer generation
+still disqualifies it. Private DDL continues to disable whole-plan
+reuse. This adds no persistent cache.
+
+JSONB comparisons now walk borrowed binary nodes with an explicit
+stack. Equal encoded subtrees of up to 4096 bytes can skip descent.
+Different encodings still need semantic comparison because numeric
+scale is visible in output and ignored for equality. Under C collation
+the SQL comparator returns the first differing string byte difference
+or a signed unit for a proper prefix. A normalized sign alone would
+give the wrong value for `jsonb_cmp('"a"', '"A"')`, which returns 32.
+
+For unordered scans with hashable keys the planner can select the
+existing hash aggregate for JSONB. A typed key records container
+counts, length-delimited keys and scalar data. It normalizes numeric
+scale, distinguishes SQL NULL from JSON null and keeps the original
+value for output. A hash collision still requires equality of the
+entire key. Scratch capacity counts toward the reservation.
+The measured grouping plan scanned 1024 rows and emitted 128 groups.
+The earlier sorted version spent 38.61% of sampled CPU in memcmp.
+Across 5000 checked hash queries a five-second CPU sample instead
+found 10.16% in memmove and 5.82% in the key walk itself. These
+profiles diagnose separate builds and are outside the timings below.
+
+#### Release measurements
+
+[Raw measurements and SQL](json-comparison.json) contain 65808
+observations, including intermediate builds. Use
+[the driver](../../../tests/pg_regress/json_stream_compare.py)
+at 0f962c6967 on disposable databases. Build with
+`cargo build --release --offline --locked -p server --bin seekdb`.
+The shared Linux host also ran regression and build jobs. Each
+comparison used six fresh server starts per engine, local TCP,
+`--sql-cpu 7`, 12 MB PostgreSQL shared buffers and 64 kB work
+memory for the read fixtures. A is the baseline, B the tested build
+and C PostgreSQL 19 154617c64f. Orders were ABC, BCA, CAB, CBA,
+BAC and ACB. Each round runs forward and backward after one checked
+warmup per query. Setup and warmup are excluded.
+
+- `order` uses `--rounds 4 --workloads ordering` with A at 570966583b
+  (r215), B at r216, r217 or r218. The two documents share a nested
+  array and differ in the representation of a number. Half compare
+  equal. The sort reads the first 128 rows in document and ID order.
+- `rows` uses `--rounds 8 --workloads committed storage` with A at
+  c5ad1ff8a8 (r213), B at r215 through r218. The four shapes are
+  eight short rows, eight with 1 MiB selected padding, eight with
+  1 MiB unselected padding and 2048 short rows.
+- `sparse` uses the same builds and `--rounds 6 --workloads sparse
+  sparse_tx sparse_insert sparse_dml`. Omit the last workload for
+  r215 and r216. Each fixture has 2048 rows and 0, 64 or 256 unused
+  columns. The reads see committed rows, private DDL plus rows, or
+  private rows on a previously committed schema. The insert workload
+  times the write only and checks its result before rollback.
+- `dmlr218` repeats only `--rounds 6 --workloads sparse_dml`
+  with fresh servers to check sensitivity to the preceding workloads.
+
+The main comparison uses B at 0f962c6967 (r218). Elapsed and SQL
+thread CPU changes are relative to A. Negative changes mean lower
+cost. Speed is median PG elapsed divided by median B elapsed.
+P95 uses nearest rank. Each query has 48, 96 or 72 observations per
+engine for ordering, row or sparse workloads respectively. All
+100 zero increments from Linux schedstat are retained across builds.
+
+| Query | A ms | B ms | PG ms | Speed | Elapsed change | CPU change | A P95 ms | B P95 ms |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `ordering-cmp` | 7.001 | 3.093 | 1.566 | 50.6% | -55.8% | -58.5% | 14.837 | 5.984 |
+| `ordering-equal` | 7.526 | 3.237 | 1.661 | 51.3% | -57.0% | -59.6% | 18.324 | 13.629 |
+| `ordering-less` | 8.110 | 3.514 | 1.794 | 51.1% | -56.7% | -61.5% | 21.806 | 11.935 |
+| `ordering-sort` | 12.977 | 4.714 | 5.527 | 117.2% | -63.7% | -66.2% | 31.188 | 16.763 |
+| `ordering-group` | 30.891 | 4.871 | 2.641 | 54.2% | -84.2% | -83.6% | 47.375 | 15.706 |
+| `sparse-0_member` | 7.623 | 6.799 | 1.624 | 23.9% | -10.8% | -7.5% | 24.228 | 15.489 |
+| `sparse-0_stored` | 9.077 | 8.924 | 2.413 | 27.0% | -1.7% | -1.1% | 21.437 | 20.079 |
+| `sparse-64_member` | 8.558 | 7.706 | 2.206 | 28.6% | -9.9% | -3.4% | 17.337 | 19.027 |
+| `sparse-64_stored` | 9.940 | 9.217 | 3.542 | 38.4% | -7.3% | -0.5% | 25.594 | 27.333 |
+| `sparse-256_member` | 9.337 | 9.187 | 3.522 | 38.3% | -1.6% | -3.1% | 21.401 | 24.071 |
+| `sparse-256_stored` | 10.208 | 10.261 | 4.572 | 44.6% | +0.5% | +1.6% | 19.177 | 24.632 |
+| `sparse_tx-0_member` | 9.659 | 7.767 | 1.572 | 20.2% | -19.6% | -19.4% | 26.315 | 20.650 |
+| `sparse_tx-0_stored` | 10.432 | 9.316 | 3.002 | 32.2% | -10.7% | -11.1% | 24.512 | 20.342 |
+| `sparse_tx-64_member` | 13.791 | 9.171 | 2.009 | 21.9% | -33.5% | -31.5% | 27.109 | 21.651 |
+| `sparse_tx-64_stored` | 14.017 | 11.059 | 2.919 | 26.4% | -21.1% | -25.4% | 28.308 | 25.795 |
+| `sparse_tx-256_member` | 22.212 | 10.736 | 3.603 | 33.6% | -51.7% | -52.0% | 42.736 | 22.895 |
+| `sparse_tx-256_stored` | 22.292 | 12.304 | 4.476 | 36.4% | -44.8% | -45.5% | 36.880 | 22.606 |
+| `sparse_insert-0` | 35.802 | 35.412 | 11.188 | 31.6% | -1.1% | -1.8% | 64.490 | 57.385 |
+| `sparse_insert-64` | 60.320 | 57.613 | 13.426 | 23.3% | -4.5% | -5.4% | 117.906 | 145.379 |
+| `sparse_insert-256` | 125.701 | 128.166 | 21.453 | 16.7% | +2.0% | -5.5% | 283.959 | 287.552 |
+| `sparse_dml-0_member` | 9.991 | 7.926 | 1.592 | 20.1% | -20.7% | -10.6% | 15.911 | 19.365 |
+| `sparse_dml-0_stored` | 10.876 | 9.349 | 2.446 | 26.2% | -14.0% | -19.0% | 21.627 | 31.733 |
+| `sparse_dml-64_member` | 12.258 | 8.532 | 2.097 | 24.6% | -30.4% | -31.1% | 26.963 | 23.962 |
+| `sparse_dml-64_stored` | 13.284 | 9.654 | 3.004 | 31.1% | -27.3% | -30.9% | 36.569 | 35.131 |
+| `sparse_dml-256_member` | 10.350 | 11.570 | 3.868 | 33.4% | +11.8% | -2.7% | 78.135 | 70.275 |
+| `sparse_dml-256_stored` | 11.826 | 14.907 | 4.325 | 29.0% | +26.1% | +1.4% | 61.573 | 54.544 |
+| `committed-small_id` | 1.048 | 0.866 | 0.421 | 48.6% | -17.4% | -7.0% | 9.197 | 11.988 |
+| `committed-small_member` | 1.338 | 1.092 | 0.503 | 46.1% | -18.3% | -5.9% | 13.940 | 9.423 |
+| `committed-small_stored` | 0.975 | 1.042 | 0.447 | 42.9% | +6.9% | -1.8% | 13.066 | 13.448 |
+| `committed-small_constant` | 1.062 | 1.066 | 0.467 | 43.8% | +0.5% | +1.9% | 12.228 | 12.405 |
+| `committed-small_table` | 0.901 | 0.882 | 0.453 | 51.4% | -2.1% | +1.3% | 9.556 | 10.694 |
+| `committed-large_id` | 0.674 | 0.645 | 0.320 | 49.6% | -4.3% | +1.7% | 4.706 | 4.304 |
+| `committed-large_member` | 3.489 | 3.265 | 2.665 | 81.6% | -6.4% | -5.5% | 10.665 | 9.993 |
+| `committed-large_stored` | 3.364 | 3.252 | 2.892 | 88.9% | -3.3% | -0.7% | 11.146 | 7.911 |
+| `committed-large_constant` | 3.597 | 3.516 | 2.962 | 84.2% | -2.2% | +0.2% | 15.182 | 11.446 |
+| `committed-large_table` | 2.696 | 2.670 | 3.596 | 134.7% | -1.0% | -0.6% | 9.222 | 10.711 |
+| `committed-unused_id` | 0.648 | 0.721 | 0.337 | 46.8% | +11.2% | +4.0% | 10.953 | 6.847 |
+| `committed-unused_member` | 0.959 | 0.966 | 0.414 | 42.8% | +0.8% | +1.7% | 12.073 | 8.303 |
+| `committed-unused_stored` | 1.167 | 0.980 | 0.478 | 48.8% | -16.0% | -1.0% | 10.182 | 8.505 |
+| `committed-unused_constant` | 1.146 | 1.168 | 0.605 | 51.8% | +1.9% | +3.6% | 10.795 | 10.758 |
+| `committed-unused_table` | 1.224 | 1.179 | 0.668 | 56.6% | -3.7% | -4.7% | 10.781 | 10.855 |
+| `committed-many_id` | 3.739 | 3.600 | 0.842 | 23.4% | -3.7% | -0.1% | 13.293 | 11.212 |
+| `committed-many_member` | 7.775 | 7.558 | 1.417 | 18.7% | -2.8% | -4.3% | 20.988 | 17.440 |
+| `committed-many_stored` | 7.887 | 7.697 | 1.876 | 24.4% | -2.4% | -1.4% | 16.111 | 18.052 |
+| `committed-many_constant` | 7.975 | 8.228 | 1.970 | 23.9% | +3.2% | +0.9% | 18.615 | 18.127 |
+| `committed-many_table` | 14.182 | 14.331 | 3.716 | 25.9% | +1.1% | +0.2% | 34.567 | 23.846 |
+| `storage-small_id` | 4.705 | 2.602 | 0.667 | 25.6% | -44.7% | -45.1% | 38.385 | 24.450 |
+| `storage-small_member` | 7.481 | 3.912 | 0.754 | 19.3% | -47.7% | -54.0% | 28.727 | 18.559 |
+| `storage-small_stored` | 5.987 | 3.722 | 0.780 | 21.0% | -37.8% | -41.9% | 19.155 | 16.575 |
+| `storage-small_constant` | 5.317 | 3.606 | 0.688 | 19.1% | -32.2% | -42.6% | 35.795 | 18.004 |
+| `storage-small_table` | 4.154 | 3.167 | 0.773 | 24.4% | -23.8% | -35.6% | 19.644 | 15.371 |
+| `storage-large_id` | 4.394 | 3.075 | 0.642 | 20.9% | -30.0% | -38.8% | 23.375 | 22.995 |
+| `storage-large_member` | 8.967 | 4.801 | 3.289 | 68.5% | -46.5% | -52.9% | 72.062 | 32.488 |
+| `storage-large_stored` | 7.861 | 4.530 | 3.127 | 69.0% | -42.4% | -48.3% | 25.611 | 34.759 |
+| `storage-large_constant` | 6.658 | 3.860 | 3.103 | 80.4% | -42.0% | -52.1% | 29.117 | 16.834 |
+| `storage-large_table` | 4.963 | 3.095 | 3.604 | 116.5% | -37.6% | -40.7% | 19.444 | 8.081 |
+| `storage-unused_id` | 4.861 | 2.962 | 0.706 | 23.8% | -39.1% | -41.5% | 17.266 | 17.842 |
+| `storage-unused_member` | 7.451 | 4.143 | 0.764 | 18.4% | -44.4% | -52.4% | 35.495 | 30.283 |
+| `storage-unused_stored` | 5.608 | 2.836 | 0.688 | 24.3% | -49.4% | -46.3% | 25.830 | 12.818 |
+| `storage-unused_constant` | 5.831 | 3.439 | 0.715 | 20.8% | -41.0% | -42.8% | 21.269 | 13.268 |
+| `storage-unused_table` | 4.905 | 3.135 | 0.846 | 27.0% | -36.1% | -40.1% | 19.796 | 13.872 |
+| `storage-many_id` | 7.953 | 6.153 | 1.077 | 17.5% | -22.6% | -20.8% | 22.881 | 20.688 |
+| `storage-many_member` | 16.620 | 11.671 | 1.579 | 13.5% | -29.8% | -26.7% | 56.695 | 56.425 |
+| `storage-many_stored` | 18.125 | 15.794 | 2.350 | 14.9% | -12.9% | -15.5% | 67.089 | 90.658 |
+| `storage-many_constant` | 17.279 | 13.647 | 2.240 | 16.4% | -21.0% | -16.4% | 58.826 | 50.135 |
+| `storage-many_table` | 22.608 | 22.704 | 3.962 | 17.5% | +0.4% | -7.4% | 104.416 | 82.338 |
+
+Seven of these 66 measurements reach 80% of PG speed, two fall
+between 60% and 80%, and 57 are below 60%. This selection emphasizes
+slow scans and includes non-JSON controls. It cannot estimate coverage
+of the entire JSON subsystem. The sort exceeds the target. Grouping
+cuts median elapsed by 84.2% but reaches only 54.2% of PG.
+Twelve medians increase. The two largest increases are on the
+256-column fixture with pending DML. In the separate run below,
+the stored-path median falls by 2.8% while CPU rises 1.7%.
+The mixed-run 26.1% increase did not reproduce in isolation.
+Neither run demonstrates a reliable improvement for that query.
+
+#### Pending DML measured separately
+
+| Query | A ms | B ms | PG ms | Speed | Elapsed change | CPU change | A P95 ms | B P95 ms |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `sparse_dml-0_member` | 7.887 | 7.546 | 2.016 | 26.7% | -4.3% | -2.2% | 21.759 | 21.861 |
+| `sparse_dml-0_stored` | 11.266 | 10.023 | 4.948 | 49.4% | -11.0% | +1.3% | 21.935 | 22.717 |
+| `sparse_dml-64_member` | 9.996 | 8.729 | 2.558 | 29.3% | -12.7% | -0.6% | 23.514 | 20.204 |
+| `sparse_dml-64_stored` | 9.399 | 9.664 | 3.207 | 33.2% | +2.8% | +0.9% | 19.369 | 20.570 |
+| `sparse_dml-256_member` | 9.520 | 8.989 | 3.643 | 40.5% | -5.6% | -1.7% | 19.476 | 20.222 |
+| `sparse_dml-256_stored` | 10.673 | 10.373 | 4.390 | 42.3% | -2.8% | +1.7% | 20.412 | 21.778 |
+
+#### Sorted set output and final timing check
+
+Counts alone missed a visible difference. With hash aggregation
+disabled, EXCEPT ALL consumed the first left row and returned the
+next two encodings of the same number. PG19 repeats the first left
+image. Commit 5f3e1c8902 (r219) keeps that row as the current group
+key even when the right side cancels the first copy. This keeps
+one row across pulls. The pgtest
+[jsonb_grouping](../../../tests/pgtest/cases/dml/t/jsonb_grouping.test)
+failed twice before the fix. Both hash settings now match the
+reference for the displayed decimal scales. Replay `scaleSql` and
+`batchSql` in the raw file to check the representative, including
+4096 left rows, 1500 right rows and a read at offset 2048.
+
+The same six ordering permutations were repeated on r219 against
+r215. The other timings above are from r218. The final change only
+affects sorted set operations, which none of the timed queries uses.
+
+| Query | A ms | B ms | PG ms | Speed | Elapsed change | CPU change | A P95 ms | B P95 ms |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `ordering-cmp` | 7.365 | 3.471 | 1.516 | 43.7% | -52.9% | -54.0% | 17.877 | 7.559 |
+| `ordering-equal` | 7.493 | 3.202 | 1.411 | 44.1% | -57.3% | -53.1% | 11.364 | 5.241 |
+| `ordering-less` | 7.253 | 3.575 | 1.408 | 39.4% | -50.7% | -56.5% | 12.694 | 8.500 |
+| `ordering-sort` | 9.777 | 4.040 | 4.168 | 103.2% | -58.7% | -60.8% | 16.170 | 7.559 |
+| `ordering-group` | 20.653 | 3.585 | 1.947 | 54.3% | -82.6% | -83.8% | 31.206 | 6.394 |
+
+#### Verification
+
+- Replay `orderingSql`, `groupingSql` and `mixedSql` from the raw
+  file with `psql -XqAt -v ON_ERROR_STOP=1` on fresh test databases.
+  The 3472 output rows for seed 190216 match PG19. The 16384-row
+  mixed fixture checks 8112 JSONB groups, 8114 composite groups,
+  DISTINCT, EXCEPT ALL, INTERSECT ALL and UNION with hash aggregation
+  both enabled and disabled. Both runs match PG19.
+- All nine core suites match the pinned reference on r218 and r219.
+  Release CI passed 115 of 115. The differential driver matched
+  5214 statements across seeds 190731, 194820 and 190212, the last
+  with `--wide-rows`, each with 128 cases. The filter and existence
+  matrices match on 2048 checks and the numeric fixture on 1477.
+- pgtest selections passed 170 JSON and related cases, 106 function
+  and lateral cases, 54 policy cases, 207 grouping and set cases,
+  and 263 catalog and concurrency cases. The selections overlap.
+  Parallel runs sometimes retried catalog.self_description.
+  Replaying the same 23 cases from one worker triggered the retry
+  on both r213 and r219. Running catalog.pg_type_typdelim immediately
+  before catalog.self_description sufficed. The former left a table
+  visible in the latter's pg_class query after the restart. Dropping
+  the fixture's table and types at the end fixed both single-worker
+  reproductions on both builds. All 263 cases passed without retries
+  on r219. The expected outputs are unchanged.
+  recovery.json_storage passed forced shutdown and clean restart.
+- Rust tests passed 145 storage, transaction and engine cases and
+  29 JSON, SQL function and execution cases. The key test checks
+  625 pairs. Removing scale normalization, skipping a different
+  subtree and allowing invalidated catalog slots each failed a
+  targeted test. Clippy completed with existing warnings.
+  The offline architecture check passed for the workspace and 52
+  public APIs using an isolated build directory.
+- Local Linux seekdb_test passed 26 JSON cases. The broader run
+  matched the existing baseline byte for byte, including the
+  pg024_transactions_trigger_statement_snapshot failure (30 of 31).
+  Existing assertions on JSON, row visibility and metadata still
+  apply. The external downstream pipeline remains pending.
+
 ### SQL/JSON response handling
 
 The [format tests](../../../tests/pgtest/cases/dml/t/sql_json_format.test)
