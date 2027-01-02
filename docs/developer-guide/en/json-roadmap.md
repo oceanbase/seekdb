@@ -2689,6 +2689,8 @@ block size, point read and scan page comparisons.
 [Scalar projections](json-scalar-projections.md) records the catalog,
 JSONB constructor and integer projection changes through r270.
 Sixteen of 80 queries reached the 80% threshold in that full run.
+[Borrowed batches](json-borrowed-batches.md) records the allocation
+probe and the r272 repeat, which also reached the threshold in 16 queries.
 
 ### SQL/JSON response handling
 
