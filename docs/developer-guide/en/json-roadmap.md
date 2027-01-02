@@ -2686,6 +2686,9 @@ later 16,384-row controls, the full scan matrix, JSONB encoding and
 the remaining performance gaps through r260.
 [Resident and published pages](json-scan-pages.md) covers the subsequent
 block size, point read and scan page comparisons.
+[Scalar projections](json-scalar-projections.md) records the catalog,
+JSONB constructor and integer projection changes through r270.
+Sixteen of 80 queries reached the 80% threshold in that full run.
 
 ### SQL/JSON response handling
 
