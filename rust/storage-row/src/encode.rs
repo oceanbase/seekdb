@@ -36,6 +36,7 @@ impl Selection<'_> {
 /// Row header plus a fixed-width generation field.
 pub const IMAGE_HEADER_BYTES: usize = 8 + 8 + 4;
 
+#[inline]
 pub const fn field_size(value: Option<&[u8]>) -> usize {
     8 + match value {
         Some(bytes) => bytes.len(),
@@ -85,6 +86,7 @@ impl Encoder {
         }
     }
 
+    #[inline]
     pub fn push(&mut self, id: u32, value: Option<&[u8]>) -> Option<()> {
         let header = self.fields.next(id, value.map(<[u8]>::len))?;
         self.output.extend_from_slice(&header);

@@ -479,17 +479,30 @@ impl RowCodec {
         let mut encoded =
             Encoder::with_capacity(32 + assigned.map_or(values.len(), <[u64]>::len) * 16);
         let mut size = storage_row::IMAGE_HEADER_BYTES + storage_row::field_size(Some(&[0; 4]));
-        for (slot, value) in values.iter().enumerate() {
+        for (slot, (value, column)) in values.iter().zip(self.layout.columns()).enumerate() {
             // Old images never carry virtual fields, even for NOT NULL.
             if self.is_virtual(slot) {
                 continue;
             }
-            let column = self.layout.column(slot).ok_or(Error::InvalidRow)?;
+            // NULL has the same header for every storage type. An omitted
+            // delta field still counts toward the size of the full image.
+            if value.is_null() {
+                let metadata = &self.columns[slot];
+                if !column.nullable || (enforce && !metadata.column_type.nullable) {
+                    return Err(Error::NotNull { slot });
+                }
+                size += storage_row::field_size(None);
+                if size > storage_row::MAX_ROW_BYTES { return Err(Error::RowTooLarge); }
+                if assigned.is_none_or(|ids| ids.contains(&metadata.id)) {
+                    let id = u32::try_from(metadata.id).map_err(|_| Error::InvalidRow)?;
+                    encoded.push(id, None).ok_or(Error::InvalidRow)?;
+                }
+                continue;
+            }
             let integer;
             let float;
             let sql_type = column.sql_type.base_type();
             if self.primary_slots.contains(&slot) && !self.compact_primary {
-                if value.is_null() { return Err(Error::NotNull { slot }); }
                 let format = self.column_format(slot, KeyOrder::default())?;
                 if format.compact_image() {
                     value.validate_type(sql_type).map_err(|_| Error::InvalidRow)?;
@@ -507,8 +520,7 @@ impl RowCodec {
             }
             let decimal;
             let json;
-            let bytes: Option<&[u8]> = if !value.is_null()
-                && matches!(sql_type.oid(), sql_types::Oid::JSONB | sql_types::Oid::JSONPATH)
+            let bytes: Option<&[u8]> = if matches!(sql_type.oid(), sql_types::Oid::JSONB | sql_types::Oid::JSONPATH)
             {
                 json = value.json_storage(sql_type.oid()).map_err(|_| Error::InvalidRow)?;
                 Some(json.as_ref())
@@ -517,8 +529,6 @@ impl RowCodec {
                     storage_type_for(sql_type).ok_or(Error::Unsupported)?,
                     value.view(sql_type).map_err(|_| Error::InvalidRow)?,
                 ) {
-                    (_, ScalarValueView::Null(_)) if column.nullable && (!enforce || self.columns[slot].column_type.nullable) => None,
-                    (_, ScalarValueView::Null(_)) => return Err(Error::NotNull { slot }),
                     (StorageType::F64, ScalarValueView::Float32 { value, .. }) => {
                         float = f64::from(value).to_le_bytes();
                         Some(&float)
