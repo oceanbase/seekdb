@@ -146,7 +146,15 @@ pub(super) fn temporal_fields(input: &str) -> &str {
 pub fn int4_range_error(error: sql_types::postgres::Int4RangeError) -> FunctionError {
     use sql_types::postgres::Int4RangeError;
     match error {
-        Int4RangeError::Syntax => FunctionError::InvalidText,
+        Int4RangeError::Syntax { input, detail } => {
+            let mut report = sql_error::Diagnostic::error(
+                sql_error::SqlState::INVALID_TEXT_REPRESENTATION,
+                format!(r#"malformed range literal: "{input}""#),
+            );
+            report.detail = Some(detail.into());
+            FunctionError::Function(Box::new(report))
+        }
+        Int4RangeError::Bound { value, reason } => input_failure(Oid::INT4, &value, reason),
         Int4RangeError::Overflow => range_error("integer"),
         Int4RangeError::Reversed => FunctionError::Function(Box::new(sql_error::Diagnostic::error(
             sql_error::SqlState::DATA_EXCEPTION,
@@ -219,25 +227,31 @@ pub(super) fn geometry_input_error(error: sql_types::postgres::PointError<'_>) -
     }
 }
 
-fn check_json_stack(context: Option<&FunctionContext<'_>>, input: &str) -> Result<(), FunctionError> {
+fn json_input<T>(
+    context: Option<&FunctionContext<'_>>,
+    input: &str,
+    parse: impl FnOnce(&str, usize) -> Result<T, json::postgres::Error>,
+) -> Result<T, FunctionError> {
     let kb = context.map_or(2048, |ctx| ctx.services.max_stack_depth_kb());
-    if json::postgres::exceeds_stack_budget(input, kb.saturating_mul(1024)) {
+    parse(input, kb.saturating_mul(1024)).map_err(|err| {
+        if !matches!(err, json::postgres::Error::Depth) {
+            return json_error(input, err);
+        }
         let mut report = sql_error::Diagnostic::error(
             sql_error::SqlState::STATEMENT_TOO_COMPLEX, "stack depth limit exceeded",
         );
         report.hint = Some(format!(
             r#"Increase the configuration parameter "max_stack_depth" (currently {kb}kB), after ensuring the platform's stack depth limit is adequate."#
         ));
-        return Err(FunctionError::Function(Box::new(report)));
-    }
-    Ok(())
+        FunctionError::Function(Box::new(report))
+    })
 }
 
 pub(super) fn json_error(input: &str, error: json::postgres::Error) -> FunctionError {
     use json::postgres::{Error, EscapeError};
     use sql_error::{Diagnostic, SqlState};
     let (state, reason) = match error {
-        Error::Syntax | Error::Escape { kind: EscapeError::HexDigits | EscapeError::HighSurrogate | EscapeError::LowSurrogate, .. } =>
+        Error::Syntax | Error::Invalid { .. } | Error::Escape { kind: EscapeError::HexDigits | EscapeError::HighSurrogate | EscapeError::LowSurrogate, .. } =>
             (SqlState::INVALID_TEXT_REPRESENTATION, "invalid input syntax for type json"),
         Error::NullCharacter | Error::Escape { kind: EscapeError::Null, .. } =>
             (SqlState::UNTRANSLATABLE_CHARACTER, "unsupported Unicode escape sequence"),
@@ -252,6 +266,7 @@ pub(super) fn json_error(input: &str, error: json::postgres::Error) -> FunctionE
             EscapeError::LowSurrogate => "Unicode low surrogate must follow a high surrogate.",
             EscapeError::Null => r"\u0000 cannot be converted to text.",
         }.to_owned())),
+        Error::Invalid { end, detail } => Some((end, detail)),
         Error::Syntax => json::postgres::syntax_detail(input),
         _ => None,
     };
@@ -281,6 +296,28 @@ fn input_failure(ty: Oid, value: &str, reason: IntegerError) -> FunctionError {
     FunctionError::Function(Box::new(report))
 }
 
+fn input_error(ty: Oid, value: &str, error: FunctionError) -> FunctionError {
+    match error {
+        FunctionError::InvalidTemporal | FunctionError::TemporalFieldOverflow =>
+            super::clock::datetime_error(ty, value, error),
+        FunctionError::SignedOutOfRange { .. } | FunctionError::IntegerDomainOutOfRange
+        | FunctionError::FloatOutOfRange => input_failure(ty, value, IntegerError::Range),
+        FunctionError::InvalidText | FunctionError::InvalidIntegerLiteral(..)
+        | FunctionError::Decimal(DecimalError::InvalidLiteral) => input_failure(ty, value, IntegerError::Syntax),
+        other => other,
+    }
+}
+
+/// Integer input only needs a text view. Avoid creating a text datum and
+/// cloning it solely to keep the original spelling available for errors.
+pub(super) fn input_integer(value: &str, result: &SqlType) -> Result<ScalarValue, FunctionError> {
+    let width = result.integer_width().ok_or(FunctionError::InvalidProgram)?;
+    let text = Oid::TEXT.sql_type();
+    let view = ScalarValueView::try_bytes(&text, value.as_bytes())?;
+    cast_integer(width, view, OverflowPolicy::Error)
+        .map_err(|error| input_error(result.oid(), value, error))
+}
+
 /// Run a type's text input, including its typmod. Unlike an explicit cast,
 /// character input can only discard excess spaces. Preserve operational
 /// failures so a caller doing soft validation cannot swallow them.
@@ -306,15 +343,7 @@ pub fn input_value(
         .map_err(|error| {
             let Ok(Some(bytes)) = input.as_bytes() else { return error };
             let Ok(value) = charset::decode_utf8(bytes) else { return error };
-            match error {
-                FunctionError::InvalidTemporal | FunctionError::TemporalFieldOverflow =>
-                    super::clock::datetime_error(ty, value, error),
-                FunctionError::SignedOutOfRange { .. } | FunctionError::IntegerDomainOutOfRange
-                | FunctionError::FloatOutOfRange => input_failure(ty, value, IntegerError::Range),
-                FunctionError::InvalidText | FunctionError::InvalidIntegerLiteral(..)
-                | FunctionError::Decimal(DecimalError::InvalidLiteral) => input_failure(ty, value, IntegerError::Syntax),
-                other => other,
-            }
+            input_error(ty, value, error)
         })
 }
 
@@ -541,6 +570,9 @@ pub fn convert_value(
     }
     let source = source_type.base_type().oid();
     let target = result.oid();
+    if source != target && source_type.base_type().is_composite() && result.is_composite() {
+        return context.services.parent_record(source, target, value);
+    }
     if target == Oid::REGCLASS && value.as_bytes().is_ok() {
         return context.services.relation_reference(&value);
     }
@@ -598,6 +630,51 @@ pub fn convert_value(
     convert_representation(Some(context), value, source_type, source, result)
 }
 
+/// Inspect the stored tag before asking for a text view. In particular,
+/// rejecting an object or array must not render the entire document.
+fn cast_jsonb_scalar(
+    context: Option<&FunctionContext<'_>>,
+    value: &ScalarValue,
+    target: Oid,
+    result: &SqlType,
+) -> Result<ScalarValue, FunctionError> {
+    let invalid = |kind: &str| FunctionError::Function(Box::new(sql_error::Diagnostic::error(
+        sql_error::SqlState::INVALID_PARAMETER_VALUE,
+        format!("cannot cast jsonb {kind} to type {}", target.display_name()),
+    )));
+    let json = if let Some(data) = value.packed_json(Oid::JSONB) {
+        let node = json::postgres::jsonb::Node::root(data).map_err(|_| values::Error::InvalidRow)?;
+        match node.kind() {
+            "number" | "boolean" | "null" => node.scalar().map_err(|_| values::Error::InvalidRow)?
+                .ok_or(values::Error::InvalidRow)?.as_bytes(),
+            kind => return Err(invalid(kind)),
+        }
+    } else {
+        // Computed JSONB results can already hold a scalar spelling.
+        value.as_bytes()?.ok_or(FunctionError::TypeMismatch)?
+    };
+    match json {
+        b"null" => return Ok(ScalarValue::NULL),
+        b"true" | b"false" if target == Oid::BOOL => return Ok(ScalarValue::boolean(json == b"true")),
+        b"true" | b"false" => return Err(invalid("boolean")),
+        [b'[', ..] => return Err(invalid("array")),
+        [b'{', ..] => return Err(invalid("object")),
+        [b'"', ..] => return Err(invalid("string")),
+        _ if target == Oid::BOOL => return Err(invalid("numeric")),
+        _ => {}
+    }
+    let raw = charset::decode_utf8(json).map_err(|_| FunctionError::InvalidText)?;
+    if let Some(width) = result.integer_width() {
+        if let Ok(integer) = raw.parse::<i64>() {
+            return exact_to_integer(width, i128::from(integer), OverflowPolicy::Error);
+        }
+    }
+    // Fractional or wider numbers need Numeric's exact rounding and diagnostics.
+    let numeric = Oid::NUMERIC.sql_type();
+    let number = ScalarValue::decimal_with_type(&numeric, Decimal::postgres_input(raw).map_err(FunctionError::Decimal)?)?;
+    convert_representation(context, number, &numeric, Oid::NUMERIC, result)
+}
+
 fn convert_representation(
     context: Option<&FunctionContext<'_>>,
     value: ScalarValue,
@@ -606,6 +683,11 @@ fn convert_representation(
     result: &SqlType,
 ) -> Result<ScalarValue, FunctionError> {
     let target = result.builtin().ok_or(FunctionError::InvalidProgram)?;
+    if source == Oid::JSONB && matches!(target,
+        Oid::BOOL | Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::NUMERIC | Oid::FLOAT4 | Oid::FLOAT8)
+    {
+        return cast_jsonb_scalar(context, &value, target, result);
+    }
     let view = value.output_view(source_type)?;
     let zone = context.and_then(|ctx| ctx.services.time_zone());
     // Preserve dimensions and NULLs. Convert the stored values directly, so a
@@ -627,32 +709,6 @@ fn convert_representation(
             *slot = if converted.is_null() { None } else { Some(postgres_text(&converted, to)?) };
         }
         return Ok(text(array.to_string()));
-    }
-    if source == Oid::JSONB && matches!(target,
-        Oid::BOOL | Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::NUMERIC | Oid::FLOAT4 | Oid::FLOAT8)
-    {
-        let json = value.as_bytes()?.ok_or(FunctionError::TypeMismatch)?;
-        let kind = match json {
-            b"null" => return Ok(ScalarValue::NULL),
-            b"true" | b"false" if target == Oid::BOOL =>
-                return Ok(ScalarValue::boolean(json == b"true")),
-            b"true" | b"false" => "boolean",
-            [b'[', ..] => "array",
-            [b'{', ..] => "object",
-            [b'"', ..] => "string",
-            _ if target == Oid::BOOL => "numeric",
-            _ => {
-                // JSONB numbers are decimal, including when converted to
-                // integers. Going through float8 would change tie rounding.
-                let raw = charset::decode_utf8(json).map_err(|_| FunctionError::InvalidText)?;
-                let number = ScalarValue::decimal_with_type(&Oid::NUMERIC.sql_type(), Decimal::postgres_input(raw).map_err(FunctionError::Decimal)?)?;
-                return convert_representation(context, number, &Oid::NUMERIC.sql_type(), Oid::NUMERIC, result);
-            }
-        };
-        return Err(FunctionError::Function(Box::new(sql_error::Diagnostic::error(
-            sql_error::SqlState::INVALID_PARAMETER_VALUE,
-            format!("cannot cast jsonb {kind} to type {}", target.display_name()),
-        ))));
     }
     match target {
         Oid::TIME | Oid::TIME_WITH_TIME_ZONE if matches!(source, Oid::TIMESTAMP | Oid::TIMESTAMPTZ) => {
@@ -872,6 +928,23 @@ fn convert_representation(
             }
             _ => Err(FunctionError::TypeMismatch),
         },
+        Oid::OID_ARRAY | Oid::INT4_ARRAY
+            if matches!((source, target), (Oid::INT4_ARRAY, Oid::OID_ARRAY) | (Oid::OID_ARRAY, Oid::INT4_ARRAY)) =>
+        {
+            // Like the binary-compatible scalar cast, preserve all 32 bits.
+            // Array storage uses each element's external spelling.
+            let input = charset::decode_utf8(view.as_bytes()?.ok_or(FunctionError::TypeMismatch)?)
+                .map_err(|_| FunctionError::InvalidText)?;
+            let mut array = Array::parse(input, source).ok_or(FunctionError::InvalidText)?;
+            for item in array.elements.iter_mut().flatten() {
+                *item = if target == Oid::OID_ARRAY {
+                    item.parse::<i32>().map_err(|_| FunctionError::InvalidText)?.cast_unsigned().to_string()
+                } else {
+                    item.parse::<u32>().map_err(|_| FunctionError::InvalidText)?.cast_signed().to_string()
+                };
+            }
+            Ok(text(array.to_string()))
+        }
         Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::INT8_ARRAY
             if matches!(
                 source,
@@ -999,9 +1072,7 @@ fn convert_representation(
             Ok(ScalarValue::bigint(oid.into()))
         }
         Oid::JSONPATH if source == Oid::JSONPATH => Ok(value),
-        Oid::JSONPATH => json::postgres::jsonpath::normalize(&render(context, view, source)?)
-            .map(text)
-            .map_err(|_| FunctionError::InvalidText),
+        Oid::JSONPATH => super::jsonpath::input(&render(context, view, source)?),
         Oid::TSQUERY if source == Oid::TSQUERY => Ok(value),
         Oid::TSQUERY => super::search::query_input(&render(context, view, source)?).map(text),
         Oid::TSVECTOR if source == Oid::TSVECTOR => Ok(value),
@@ -1025,9 +1096,8 @@ fn convert_representation(
         Oid::JSONB if source == Oid::JSONB => Ok(value),
         Oid::JSONB => {
             let raw = render(context, view, source)?;
-            check_json_stack(context, &raw)?;
-            let normalized = json::postgres::normalize(&raw).map_err(|err| json_error(&raw, err))?;
-            Ok(text(normalized))
+            let data = json_input(context, &raw, json::postgres::jsonb::encode_with_budget)?;
+            Ok(ScalarValue::from_json_storage(Oid::JSONB, data)?)
         }
         Oid::XML => {
             let input = render(context, view, source)?;
@@ -1036,8 +1106,7 @@ fn convert_representation(
         }
         Oid::JSON => {
             let raw = render(context, view, source)?;
-            check_json_stack(context, &raw)?;
-            json::postgres::validate(&raw).map_err(|e| json_error(&raw, e))?;
+            json_input(context, &raw, json::postgres::validate_with_budget)?;
             // PostgreSQL json retains the original whitespace and duplicate keys.
             Ok(text(raw))
         }

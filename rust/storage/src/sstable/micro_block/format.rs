@@ -12,9 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::checksum::{fold_u32, fold_u64};
 use super::{Error, Result};
 use checksum::crc32c;
+
+const HEADER_CHECKSUM_OFFSET: usize = 8;
 
 pub(crate) const MICRO_BLOCK_MAGIC: u16 = 0x03ed;
 pub(crate) const MICRO_BLOCK_VERSION: u16 = 3;
@@ -202,15 +203,10 @@ impl Header {
         (self.flags >> HASH_INDEX_OFFSET_SHIFT) & HASH_INDEX_OFFSET_MASK
     }
 
-    pub fn check_header_checksum(self, bytes: &[u8]) -> Result<()> {
-        if stored_header_checksum(bytes)? != header_checksum(bytes, &self) {
+    pub fn check_expanded_record(self, bytes: &[u8]) -> Result<()> {
+        if u16_at(bytes, HEADER_CHECKSUM_OFFSET)? != header_checksum(bytes, &self) {
             return Err(Error::ChecksumMismatch);
         }
-        Ok(())
-    }
-
-    pub fn check_expanded_record(self, bytes: &[u8]) -> Result<()> {
-        self.check_header_checksum(bytes)?;
         if self.data_length == self.data_zlength {
             check_record_payload(
                 checked_slice(bytes, self.header_size, self.data_length)?,
@@ -475,7 +471,7 @@ fn encode_fixed_header(
         };
     write_u64(out, 56, transaction_or_reserved)?;
     let checksum = header_checksum(out, header);
-    write_u16(out, 8, checksum)?;
+    write_u16(out, HEADER_CHECKSUM_OFFSET, checksum)?;
     Ok(checksum)
 }
 
@@ -567,7 +563,17 @@ fn decode_column_header(bytes: &[u8; COLUMN_HEADER_SIZE]) -> ColumnHeader {
     }
 }
 
-pub(crate) fn header_checksum(bytes: &[u8], header: &Header) -> u16 {
+fn header_checksum(bytes: &[u8], header: &Header) -> u16 {
+    fn fold_u32(checksum: &mut u16, value: u32) {
+        *checksum ^= value as u16;
+        *checksum ^= (value >> 16) as u16;
+    }
+
+    fn fold_u64(checksum: &mut u16, value: u64) {
+        fold_u32(checksum, value as u32);
+        fold_u32(checksum, (value >> 32) as u32);
+    }
+
     let mut checksum = 0u16;
     checksum ^= MICRO_BLOCK_MAGIC ^ MICRO_BLOCK_VERSION;
     checksum ^= u16::from(header.row_store_type) ^ u16::from(header.opt);
@@ -599,10 +605,7 @@ pub(crate) fn header_checksum(bytes: &[u8], header: &Header) -> u16 {
     checksum
 }
 
-pub(crate) fn stored_header_checksum(bytes: &[u8]) -> Result<u16> {
-    u16_at(bytes, 8)
-}
-
+#[inline]
 pub(crate) fn checked_slice(bytes: &[u8], offset: usize, length: usize) -> Result<&[u8]> {
     let end = offset.checked_add(length).ok_or(Error::SizeOverflow)?;
     bytes.get(offset..end).ok_or(Error::InvalidData)

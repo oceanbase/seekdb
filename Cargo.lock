@@ -1119,9 +1119,11 @@ name = "json"
 version = "0.1.0"
 dependencies = [
  "memchr",
+ "peg",
  "ryu",
  "serde",
  "serde_json",
+ "smallvec",
 ]
 
 [[package]]
@@ -2220,6 +2222,7 @@ dependencies = [
 name = "storage-row"
 version = "0.1.0"
 dependencies = [
+ "checksum",
  "error",
  "smallvec",
 ]

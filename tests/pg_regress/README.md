@@ -10,6 +10,7 @@ This directory vendors the upstream PostgreSQL 19 (`REL_19_STABLE`) regression, 
 - `upstream/isolation/`: Upstream PostgreSQL `src/test/isolation` concurrency specs (`specs/`, `expected/`, `isolation_schedule`).
 - `upstream/contrib/`: Upstream PostgreSQL `contrib/*/sql`, `expected`, and `data` files across 54 modules.
 - `schedules/`:
+  - `json.schedule` runs the nine upstream JSON, JSONPath and SQL/JSON cases. See the [acceptance criteria](../../docs/developer-guide/en/json-roadmap.md).
   - `gate.schedule`: Fast smoke subset (6 cases).
   - `basic_track.schedule`: Core SQL and data-type subset (40 cases).
   - `full_regress.schedule`: Full upstream `parallel_schedule`.

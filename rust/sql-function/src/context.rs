@@ -34,7 +34,27 @@ pub struct SetContext<'a> {
     pub reserve: &'a mut dyn FnMut(usize) -> bool,
 }
 
+/// Keep the input mode even when a string looks like an array or an object.
+/// OMIT QUOTES uses the target type's text input function.
+pub enum JsonInput<'a> {
+    Null,
+    Text(&'a str),
+    Document(&'a str),
+}
+
 pub trait ExecutionServices {
+    /// Catalog-aware JSON coercion must report a recoverable diagnostic so
+    /// that SQL/JSON can evaluate ON ERROR before failing the statement.
+    fn json_input(&self, _raw: JsonInput<'_>, _ty: &sql_types::SqlType) -> Result<ScalarValue, FunctionError> {
+        Err(FunctionError::MissingInput)
+    }
+    fn domain_has_constraints(&self, _oid: Oid) -> Result<bool, FunctionError> {
+        Err(FunctionError::MissingInput)
+    }
+    /// A DEFAULT can contain a domain cast nested under another expression.
+    /// Let its caller attach the clause context to that constraint failure.
+    fn take_domain_violation(&self) -> Option<sql_error::Diagnostic> { None }
+    fn warning(&self, _state: sql_error::SqlState, _message: String) {}
     fn mark_sleeping(&self, _sleeping: bool) {}
     /// A SQL session may own settings in the server variable store.
     fn session_value(
@@ -76,6 +96,10 @@ pub trait ExecutionServices {
         _set: SetContext<'_>,
     ) -> Result<crate::SetRows, FunctionError> {
         self.call_set_typed(function, arguments, result)
+    }
+    /// Convert a value to an inherited row type in the execution snapshot.
+    fn parent_record(&self, _source: Oid, _target: Oid, _row: ScalarValue) -> Result<ScalarValue, FunctionError> {
+        Err(FunctionError::MissingInput)
     }
     /// Live, non-dropped fields of a named row type in the execution snapshot.
     fn composite_types(&self, _oid: Oid) -> Result<Vec<sql_types::SqlType>, FunctionError> {

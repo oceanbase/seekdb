@@ -243,6 +243,7 @@ pub(super) fn send_rows<E>(
 
 mod batch;
 mod product;
+mod posting;
 pub use batch::{QueryBatches, RowBatch};
 
 pub fn execute<R: StatementReader>(
@@ -308,12 +309,16 @@ fn instantiate_scoped<R: StatementReader>(
     memory: &MemoryBudget,
     run: &mut Run<'_, R::Error>,
 ) -> Result<(), R::Error> {
+    let mut expand = |source: &mut batch::Stream<'_, R::Error>| run(&mut |max| {
+        let mut rows = Vec::new();
+        Ok(source(max, Some(&mut rows))?.map(|_| rows))
+    });
     if let Some(product) = product::Product::bind(node) {
         let ctx = Context { inputs, reader, control, eval, memory };
-        return product.open(ctx, &mut |source, _| run(&mut |max| {
-            let mut rows = Vec::new();
-            Ok(source(max, Some(&mut rows))?.map(|_| rows))
-        }));
+        return product.open(ctx, &mut |source, _| expand(source));
+    }
+    if let Some(posting) = posting::Source::bind(node) {
+        return posting.open(node, Context { inputs, reader, control, eval, memory }, &mut expand);
     }
     let Some(metrics) = control.metrics else {
         return instantiate_node(node, inputs, reader, control, eval, memory, run);
@@ -404,22 +409,60 @@ fn instantiate_node<R: StatementReader>(
     };
     let params = inputs.parameters;
     let check = || control.check().map_err(R::Error::from);
-    if let Operator::Aggregate { input, keys, sets, expressions, hashed: false, .. } = node {
+    if let Operator::Aggregate { input, input_layout, keys, sets, expressions, hashed: false } = node {
         let count_rows = match expressions.as_slice() {
             [physical_plan::AggregateExpr::CountAll] => true,
             [physical_plan::AggregateExpr::Call(call)] => call.is_row_count() && !call.is_partial(),
             _ => false,
         };
         if keys.is_empty() && sets.is_empty() && count_rows {
+            let ctx = Context { inputs, reader, control, eval, memory };
+            // COUNT(*) can have an empty projection to discard every input
+            // slot. Only bypass that projection, never computed expressions.
+            let (scan, mut project) = match input.as_ref() {
+                Operator::Projection { input: child, expressions } if expressions.prefix_width() == Some(0) =>
+                    (child.as_ref(), control.metrics.map(|m| Invocation::new(m, input))),
+                _ => (input.as_ref(), None),
+            };
+            let mut count = |source: &mut batch::Stream<'_, R::Error>| {
+                match &mut project {
+                    None => batch::count(source, run),
+                    Some(sample) => batch::count(&mut |max, _| {
+                        sample.pull(|| source(max, None), |n| n.get())
+                    }, run),
+                }
+            };
+            if let Some(posting) = posting::Source::bind(scan) {
+                return posting.open(scan, ctx, &mut count);
+            }
+            if let Some(source) = json_scan::Source::bind(scan) {
+                return source.count(ctx, &mut count);
+            }
             if let Some(product) = product::Product::bind(input) {
+                return product.open(ctx, &mut |source, _| batch::count(source, run));
+            }
+        }
+        if let ([], [], Operator::Projection { input: join, expressions: project }) =
+            (keys.as_slice(), sets.as_slice(), input.as_ref())
+        {
+            if !input_layout.is_empty() && !crate::operator::projection::needs_row_order(input) {
                 let ctx = Context { inputs, reader, control, eval, memory };
-                return product.open(ctx, &mut |source, _| {
-                    let mut pending = true;
-                    run(&mut |_| {
-                        if !std::mem::take(&mut pending) { return Ok(None); }
-                        Ok(Some(vec![vec![ScalarValue::bigint(product::drain(source)?)]]))
-                    })
-                });
+                if let Some(source) = json_scan::Source::bind(join) {
+                    return source.aggregate(ctx, input, project, input_layout, expressions, run);
+                }
+                if let (Operator::Scan { table, access: ScanAccess::Table(path @ PrimaryScan::Serial(_)) }, Some(slots), None) =
+                    (join.as_ref(), inputs.scan_slots.filter(|s| !s.is_empty()), project.prefix_width())
+                {
+                    control.check()?;
+                    let storage = reader.prepare_selected(table, slots)?;
+                    let mut key = Vec::new();
+                    let bounds = inputs.primary_bounds(path, &mut key)?;
+                    return batch::projected_scan(
+                        &ctx, join, &storage, bounds, slots, project, &mut |pull| {
+                            batch::aggregate(&ctx, input, input_layout, expressions, pull, run)
+                        },
+                    );
+                }
             }
         }
     }
@@ -560,35 +603,26 @@ fn instantiate_node<R: StatementReader>(
         }
         Operator::FunctionScan { input, functions, ordinality, .. } => {
             let mut reserved = memory.reserve();
-            let mut rows = if let Some(input) = input {
+            let (mut rows, bindings) = if let Some(input) = input {
                 let mut result = None;
                 instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
                     let args = child(NonZeroUsize::MIN)?.and_then(|mut rows| rows.pop())
                         .ok_or(Error::MissingInput)?;
-                    let context = EvalContext {
-                        outer: Some(&args),
-                        ..eval
-                    };
-                    result = Some(function_rows(
-                        functions,
-                        *ordinality,
-                        params,
-                        context,
-                        &mut reserved,
-                    )?);
+                    let context = EvalContext { outer: Some(&args), ..eval };
+                    let rows = FunctionRows::open(functions, *ordinality, params, context, &mut reserved)?;
+                    let bindings = rows.retain_inputs(std::borrow::Cow::Owned(args), &mut reserved)?;
+                    result = Some((rows, bindings));
                     Ok(())
                 })?;
                 result.ok_or(Error::MissingInput)?
             } else {
-                function_rows(functions, *ordinality, params, eval, &mut reserved)?
+                (FunctionRows::open(functions, *ordinality, params, eval, &mut reserved)?, None)
             };
-            send_rows(
-                Scan(|| {
-                    check()?;
-                    Ok(rows.next().transpose()?)
-                }),
-                run,
-            )
+            let context = EvalContext { outer: bindings.as_deref().or(eval.outer), ..eval };
+            send_rows(Scan(|| {
+                check()?;
+                Ok(rows.next_row(params, context)?)
+            }), run)
         }
         Operator::Append { .. } | Operator::ValueRows { .. } => unreachable!(),
         Operator::MergeAppend { children, keys, input_layout } => {
@@ -890,38 +924,50 @@ fn instantiate_node<R: StatementReader>(
                 let measure = control.metrics.filter(|_| matches!(method,
                     JoinMethod::NestedLoop { .. } | JoinMethod::PartitionLoop { .. }));
                 let mut probes = measure.map(|_| crate::operator::ProbeStats::default());
-                crate::operator::nested_loop::join_where(
-                    &mut |max| match first.take() {
-                        Some(batch) => Ok(Some(batch)),
-                        None => child(max),
-                    },
-                    probe,
-                    probes.as_mut(),
-                    |left, key| {
-                        let bounds = match key {
-                            None => inner::partition_bounds(method, left)?,
-                            Some(key) => ScanBounds::PrimaryKey(
-                                key.as_i64().ok().flatten().ok_or_else(R::invalid_row)?,
-                            ),
-                        };
-                        let mut cursor = storage.scan(reader, bounds, Some((left, params, eval)))?;
-                        Ok(Scan(move || {
-                            control.check()?;
-                            cursor
-                                .advance()?
-                                .map(|row| {
-                                    row.into_row_values(layout).map_err(|e| R::Error::from(Error::from(e)))
-                                })
-                                .transpose()
-                        }))
-                    },
-                    memory,
-                    run,
-                    condition.output,
-                    |row| if prefiltered { Ok(true) } else {
+                let mut outer = |max| match first.take() {
+                    Some(batch) => Ok(Some(batch)),
+                    None => child(max),
+                };
+                let mut accept = |row: &[ScalarValue]| {
+                    if prefiltered || (condition.predicates.is_empty() && condition.on_probes.is_empty()) {
+                        Ok(true)
+                    } else {
                         qualify(row, condition, inputs, eval, reader, control, memory, &mut state)
-                    },
-                )?;
+                    }
+                };
+                if let inner::Prepared::Function(functions) = &storage {
+                    let mut active = crate::operator::nested_loop::JoinState::new(memory);
+                    run(&mut |max| active.pull_with(
+                        &mut outer, probe, probes.as_mut(),
+                        |left, _| Ok(functions.open(left, params, eval)?),
+                        |source, left, limit| functions.next_batch(source, left, params, eval, limit, check)
+                            .map(|batch| batch.map(crate::operator::nested_loop::Candidates::Joined)),
+                        condition.output, &mut accept, max,
+                    ))?;
+                } else {
+                    crate::operator::nested_loop::join_where(
+                        &mut outer, probe, probes.as_mut(),
+                        |left, key| {
+                            let bounds = match key {
+                                None => inner::partition_bounds(method, left)?,
+                                Some(key) => ScanBounds::PrimaryKey(
+                                    key.as_i64().ok().flatten().ok_or_else(R::invalid_row)?,
+                                ),
+                            };
+                            let mut cursor = storage.scan(reader, bounds, Some(left))?;
+                            Ok(Scan(move || {
+                                control.check()?;
+                                cursor
+                                    .advance()?
+                                    .map(|row| {
+                                        row.into_row_values(layout).map_err(|e| R::Error::from(Error::from(e)))
+                                    })
+                                    .transpose()
+                            }))
+                        },
+                        memory, run, condition.output, &mut accept,
+                    )?;
+                }
                 if let (Some(metrics), Some(probes)) = (measure, probes) {
                     metrics.record_probes(node, probes);
                     if matches!(condition.reuse, InnerReuse::Materialize | InnerReuse::Filtered { .. })
@@ -1120,6 +1166,14 @@ fn instantiate_node<R: StatementReader>(
                 let child_control = if matches!(node, Operator::Sort { .. }) {
                     control.with_sort_bound(None)
                 } else {control};
+                if let (Operator::Aggregate { .. }, Operator::Projection { input: join, expressions }) =
+                    (node, input.as_ref())
+                {
+                    if let Some(source) = json_scan::Source::bind(join) {
+                        let ctx = Context { inputs, reader, control, eval, memory };
+                        return source.project(ctx, input, expressions, child);
+                    }
+                }
                 instantiate(input, inputs, reader, child_control, eval, memory, child)
             }, run),
 
@@ -1443,14 +1497,15 @@ fn scan<R: StatementReader>(
             let mut rows = reader.tuple_rows(
                 &storage, &searches, sample, inputs.as_deref_mut(), &mut check,
             )?;
+            let result = send_rows(Scan(move || {
+                control.check()?;
+                rows.next().transpose()
+            }), run);
             if let (Some(metrics), Some(inputs), Some(rows)) = (control.metrics, inputs, merged) {
                 metrics.record_probes(owner, crate::operator::ProbeStats { loops: 1, rows });
                 metrics.scan_owner(owner).record(inputs);
             }
-            send_rows(Scan(move || {
-                control.check()?;
-                rows.next().transpose()
-            }), run)
+            result
         }
         ScanAccess::Secondary { index, key } => {
             let storage = prepare()?;
@@ -1627,13 +1682,14 @@ fn scan<R: StatementReader>(
                 let mut locators = None;
                 let sample = control.metrics.filter(|_| bounds.bitmap).map(|_| &mut locators);
                 let mut rows = reader.tuple_rows(&storage, &[(&probe, bounds)], sample, None, &mut check)?;
-                if let (Some(metrics), Some(rows)) = (control.metrics, locators) {
-                    metrics.record_probes(owner, crate::operator::ProbeStats { loops: 1, rows });
-                }
-                return send_rows(Scan(move || {
+                let result = send_rows(Scan(move || {
                     control.check()?;
                     rows.next().transpose()
                 }), run);
+                if let (Some(metrics), Some(rows)) = (control.metrics, locators) {
+                    metrics.record_probes(owner, crate::operator::ProbeStats { loops: 1, rows });
+                }
+                return result;
             }
             let source = index_rows(reader, &storage, &probe, key, control)?;
             send_rows(source, run)
@@ -1894,60 +1950,9 @@ fn execute_probe<R: StatementReader>(
     })
 }
 
-fn function_rows(
-    functions: &[physical_plan::RangeFunction],
-    ordinality: bool,
-    parameters: &[ScalarValue],
-    eval: EvalContext<'_>,
-    reserved: &mut crate::operator::Reservation,
-) -> Result<physical_expr::SetRows, physical_expr::Error> {
-    open_function_rows(functions, ordinality, |_, function| {
-        function
-            .expression
-            .evaluate_set_reserved(parameters, eval, &mut |bytes| reserved.grow(bytes).is_ok())
-    })
-}
-
-fn open_function_rows(
-    functions: &[physical_plan::RangeFunction],
-    ordinality: bool,
-    mut open: impl FnMut(usize, &physical_plan::RangeFunction) -> Result<physical_expr::SetRows, physical_expr::Error>,
-) -> Result<physical_expr::SetRows, physical_expr::Error> {
-    let rows: physical_expr::SetRows = if let [function] = functions {
-        open(0, function)?
-    } else {
-        let mut streams = functions
-            .iter()
-            .enumerate()
-            .map(|(i, function)| Ok((open(i, function)?.fuse(), function.width)))
-            .collect::<Result<Vec<_>, physical_expr::Error>>()?;
-        let width = functions.iter().map(|function| function.width).sum();
-        Box::new(std::iter::from_fn(move || {
-            let mut row = Vec::with_capacity(width);
-            let mut emitted = false;
-            for (stream, count) in &mut streams {
-                match stream.next() {
-                    Some(Ok(values)) if values.len() == *count => {
-                        row.extend(values);
-                        emitted = true;
-                    }
-                    Some(Ok(_)) => return Some(Err(physical_expr::Error::InvalidRow)),
-                    Some(Err(error)) => return Some(Err(error)),
-                    None => row.resize(row.len() + *count, ScalarValue::NULL),
-                }
-            }
-            emitted.then_some(Ok(row))
-        }))
-    };
-    if !ordinality {
-        return Ok(rows);
-    }
-    Ok(Box::new((1_i64..).zip(rows).map(|(number, row)| {
-        let mut row = row?;
-        row.push(ScalarValue::bigint(number));
-        Ok(row)
-    })))
-}
+mod function_scan;
+mod json_scan;
+use function_scan::FunctionRows;
 
 mod apply;
 mod state;

@@ -541,7 +541,7 @@ impl Expr {
             Self::StatementTimestamp { .. } => Volatility::Stable,
             _ => Volatility::Immutable,
         };
-        local > limit || self.any_child(|operand| operand.exceeds_volatility(limit))
+        local > limit || self.any_volatility_child(|operand| operand.exceeds_volatility(limit))
     }
 
     pub fn is_volatile(&self) -> bool {

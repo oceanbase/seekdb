@@ -31,6 +31,7 @@ pub(super) struct Index {
     // Ordinal of the Filter expression already shown as an access test.
     pub condition_slot: Option<usize>,
     pub recheck_removed: Option<f64>,
+    pub heap_fetches: Option<u64>,
     // Unlike other covering paths this cursor returns one scalar,
     // not a full row populated at the original column positions.
     pub endpoint_slot: Option<usize>,
@@ -229,7 +230,7 @@ impl Index {
                     index.condition_slot = Some(predicate);
                     (false, false)
                 }
-                Some(HeapFetch::BitmapRecheck { predicate, .. }) => {
+                Some(HeapFetch::BitmapRecheck { predicate, .. } | HeapFetch::Inverted { predicate, .. }) => {
                     index.bitmap = true;
                     index.condition_slot = Some(predicate);
                     index.bind_recheck(access, tests.get(predicate)?, labels, outer)?;

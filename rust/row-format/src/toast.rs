@@ -100,6 +100,8 @@ impl Policy {
                     .base_type();
                 size += if ty.oid().len_bytes() > 0 {
                     ty.oid().len_bytes() as usize
+                } else if let Some(data) = value.packed_json(ty.oid()) {
+                    data.len() + 4
                 } else {
                     value.as_bytes().ok().flatten().map_or(8, |b| b.len() + 4)
                 };

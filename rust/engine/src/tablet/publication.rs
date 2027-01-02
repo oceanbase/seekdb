@@ -18,7 +18,7 @@ use std::num::NonZeroU64;
 use std::sync::{Arc, MutexGuard};
 
 use transaction::{
-    FrozenRowVersion, FrozenTablet, FrozenTabletData, FrozenTabletRow,
+    FrozenRowVersion, FrozenTabletData, FrozenTabletRow,
     TabletFreezeBoundary, TabletId, TabletPublication,
 };
 
@@ -26,6 +26,11 @@ use super::{
     PinnedTable, Error, InstalledFlush, PhysicalRow, PhysicalTablet, TabletStore, sstable_manifest::Change,
     backfill_log,
 };
+
+pub(super) enum RunSource {
+    Builder,
+    Replay,
+}
 
 /// Check the SCN interval and WAL position of a publication replacing the pinned root.
 fn extends_publication(
@@ -150,13 +155,12 @@ impl super::TabletView {
     pub(super) fn baseline_value(&self, key: &[u8], version: NonZeroU64) -> Result<Option<Arc<[u8]>>, Error> {
         let mut encoded = super::row_prefix(self.tablet, key);
         encoded.extend_from_slice(&(!version.get()).to_be_bytes());
-        let range = crate::kv::Range {
-            start: std::ops::Bound::Included(encoded.clone()),
-            end: std::ops::Bound::Included(encoded),
-        };
+        // Backfill checks millions of exact versions against older runs.
+        // Reuse the point reader without widening the bound to other SCNs.
         for table in &self.tables {
-            if let Some(row) = table.version_rows(range.clone(), false).next() {
-                let row = row.map_err(Error::sstable)?;
+            if let Some(row) = table.first_from(
+                &encoded, std::ops::Bound::Included(&encoded), &storage::sstable::Projection::All,
+            ).map_err(Error::sstable)? {
                 if let FrozenTabletData::Value(value) = row.data {
                     return Ok(Some(value));
                 }
@@ -194,15 +198,6 @@ impl super::TabletView {
     pub fn major_baseline(&self) -> Result<Option<u64>, Error> {
         Ok(self.major_baseline)
     }
-
-    /// Read the row at the installed major baseline, even after the normal
-    /// snapshot floor has passed it. History compaction retains that anchor.
-    pub fn major_row(&self, key: &[u8]) -> Result<Option<super::VisibleRow>, Error> {
-        match self.major_baseline()? {
-            Some(version) => Ok(self.read_version_at(key, version)?.and_then(super::visible_row)),
-            None => Ok(None),
-        }
-    }
 }
 
 impl TabletStore {
@@ -213,30 +208,21 @@ impl TabletStore {
 
     /// Freeze and atomically publish applied versions for one tablet.
     /// The returned receipt authorizes eviction of the corresponding resident rows.
-    pub fn flush(
+    pub(crate) fn flush(
         &self,
         engine: &transaction::Engine,
         tablet: TabletId,
     ) -> Result<Option<InstalledFlush>, Error> {
         let _guard = self.lock_publisher(tablet)?;
-        self.flush_locked(engine, tablet)
-    }
-
-    pub(crate) fn flush_locked(&self, engine: &transaction::Engine, tablet: TabletId) -> Result<Option<InstalledFlush>, Error> {
-        self.stage_flush_locked(engine, tablet)?
-            .map(|staged| self.install_one_locked(staged))
-            .transpose()
-    }
-
-    pub(super) fn stage_flush_locked(
-        &self,
-        engine: &transaction::Engine,
-        tablet: TabletId,
-    ) -> Result<Option<StagedFlush>, Error> {
         let physical = self.pin(tablet)?;
         let lower = physical.flushed_through();
         let (boundary, rows) = engine.freeze_for_publication(tablet, lower).map_err(Error::transaction)?;
-        self.stage_frozen(engine, physical, transaction::FrozenMemtable { boundary, rows })
+        let frozen = transaction::FrozenMemtable { boundary, rows };
+        let Some(mut staged) = self.stage_frozen(engine, physical, frozen)? else {
+            return Ok(None);
+        };
+        self.install_locked(std::slice::from_mut(&mut staged))?;
+        Ok(Some(staged.installed()))
     }
 
     pub(super) fn stage_frozen(
@@ -281,17 +267,6 @@ impl TabletStore {
         })
     }
 
-    pub fn publish(&self, frozen: FrozenTablet) -> Result<InstalledFlush, Error> {
-        if !frozen.boundary.includes_retired_history() || !frozen.boundary.covers_redo_prefix() {
-            return Err(Error::InvalidExport);
-        }
-        let tablet = frozen.tablet_id();
-        let _guard = self.lock_publisher(tablet)?;
-        let physical = self.pin(tablet)?;
-        let staged = self.stage_rows(frozen.boundary, frozen.rows.map(Ok), physical, None, None)?;
-        self.install_one_locked(staged)
-    }
-
     pub(crate) fn baseline_complete(&self, tablet: TabletId) -> Result<bool, Error> {
         Ok(self.pin(tablet)?.backfill.and_then(Backfill::baseline).is_some())
     }
@@ -318,10 +293,12 @@ impl TabletStore {
     /// rows and WAL coverage belong to the incremental stream, even when
     /// the redo precedes the snapshot and the commit follows it.
     pub(super) fn apply_backfill_record(
-        &self, payload: &[u8], commit: u64, last: bool,
+        &self, payload: &[u8], commit: u64, last: bool, source: RunSource,
     ) -> Result<(), Error> {
         let (base, payload) = backfill_log::Baseline::decode(payload, commit)?;
-        let rows = backfill_log::decode_rows(payload)?;
+        let decoded = storage::sstable::run::unpack(payload, backfill_log::MAX_BYTES - base.encode().len())
+            .map_err(|_| Error::InvalidExport)?;
+        let mut rows = backfill_log::decode_rows(&decoded)?;
         let _guard = self.lock_publisher(base.tablet)?;
         let old = self.pin(base.tablet)?;
         if old.backfill.and_then(Backfill::baseline) == Some(base.version) {
@@ -330,22 +307,29 @@ impl TabletStore {
         if old.backfill != Some(Backfill::Pending(base.version)) {
             return Err(Error::StaleRoot);
         }
-        let mut writer = self.row_writer(base.tablet)?;
-        for (key, value) in rows {
-            if let Some(previous) = old.baseline_value(key, base.version)? {
-                if previous.as_ref() != value {
-                    return Err(Error::Corrupt);
+        // A backfill stores only an ordered key and an opaque locator.
+        // Compress flat cells directly, without a second column encoding pass.
+        let policy = storage::sstable::BlockPolicy { encoding: None, ..self.layout.policy };
+        let writer = self.row_writer(base.tablet)?.with_policy(policy);
+        // Replay can revisit a published run before the completion marker.
+        // A fresh builder already established disjoint keys across runs.
+        if matches!(source, RunSource::Replay) {
+            let mut kept = 0;
+            for i in 0..rows.len() {
+                let (key, value) = rows[i];
+                if let Some(previous) = old.baseline_value(key, base.version)? {
+                    if previous.as_ref() != value {
+                        return Err(Error::Corrupt);
+                    }
+                    continue;
                 }
-                continue;
+                rows[kept] = (key, value);
+                kept += 1;
             }
-            writer.append(&PhysicalRow {
-                key: key.to_vec(),
-                version: base.version.get(),
-                data: FrozenTabletData::Value(Arc::from(value)),
-            }).map_err(Error::sstable)?;
+            rows.truncate(kept);
         }
         let mut tables = old.tables.clone();
-        if let Some(table) = writer.finish().map_err(Error::sstable)? {
+        if let Some(table) = writer.finish_run(base.version.get(), &rows).map_err(Error::sstable)? {
             tables.push(PinnedTable::new(table));
         } else if !last {
             return Ok(());
@@ -439,7 +423,7 @@ impl TabletStore {
         }
 
         let columnar = layout.is_some();
-        let mut writer = self.row_writer(tablet)?.with_layout(layout).map_err(Error::sstable)?;
+        let mut writer = self.layout_writer(tablet, layout)?;
         let mut pending = None;
         for row in rows.by_ref() {
             let row = row.map_err(Error::transaction)?;
@@ -455,7 +439,7 @@ impl TabletStore {
                 // A writer can see its own uncommitted ALTER TABLE. Preserve
                 // its complete row image until that layout is committed.
                 if columnar && pending.is_none() {
-                    pending = Some(self.row_writer(tablet)?);
+                    pending = Some(self.pending_writer(tablet)?);
                 }
                 pending.as_mut().unwrap_or(&mut writer)
                     .append_version(&row.key, row.version, &data).map_err(Error::sstable)?;
@@ -486,11 +470,6 @@ impl TabletStore {
             coverage,
             boundary,
         })
-    }
-
-    fn install_one_locked(&self, mut staged: StagedFlush) -> Result<InstalledFlush, Error> {
-        self.install_locked(std::slice::from_mut(&mut staged))?;
-        Ok(staged.installed())
     }
 
     fn install_locked(&self, staged: &mut [StagedFlush]) -> Result<(), Error> {

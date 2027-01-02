@@ -1,0 +1,131 @@
+--disable_query_log
+SET TIME ZONE 'UTC';
+SELECT '{"x":1, "x":2}'::json, '{"x":1, "x":2}'::jsonb;
+SELECT jsonb_path_query_array('[9007199254740992,9007199254740993]', '$[*] ? (@ == 9007199254740993)');
+SELECT jsonb_path_query_array('[1,2.00,3]', '$[last,0,0,1]');
+SELECT jsonb_path_query_first('{"x":null}', '$.x') IS NULL AS json_null,
+       jsonb_path_query_first('{}', '$.x') IS NULL AS missing;
+SELECT '1'::jsonb @? '$ == 2' AS has_item, '1'::jsonb @@ '$ == 2' AS matched;
+SELECT jsonb_path_match('{"v":true}', '$.v') AS flag,
+       jsonb_path_match('{"v":null}', '$.v') AS json_null,
+       '1'::jsonb @@ '$ == "1"' AS unknown_cmp,
+       jsonb_path_query_array('1', '$ == "1"') AS unknown_item;
+SELECT '[]'::jsonb @@ '$[*]' AS empty_seq, '[true,false]'::jsonb @@ '$[*]' AS multiple,
+       '"true"'::jsonb @@ '$' AS non_boolean, '[false]'::jsonb @@ '$[*]' AS singleton;
+SELECT jsonb_path_match('[{"v":true},{}]', 'strict $[*].v', silent => true) AS partial;
+--error 2203A
+SELECT jsonb_path_match('[{"v":true},{}]', 'strict $[*].v');
+--error 22038
+SELECT jsonb_path_match('[true,false]', '$[*]');
+--error 22038
+SELECT jsonb_path_match('"true"', '$');
+--error 22038
+SELECT jsonb_path_match('[]', '$[*]');
+SELECT jsonb_path_exists('[{"n":3},{}]', '$[*].n'),
+       jsonb_path_exists('[{"n":3},{}]', 'strict $[*].n', silent => true);
+--error 2203A
+SELECT jsonb_path_exists('[{"n":3},{}]', 'strict $[*].n', silent => false);
+SELECT jsonb_path_query('[1,2,3]', '$[*] ? (@ > $min)', vars => '{"min":1}');
+SELECT jsonb_path_match('{"amount":3}', '$.amount + 2 == 5');
+SELECT jsonb_path_query_array('["a","b"]', '$[*].replace("a","甲")');
+SELECT jsonb_path_query_first('"2026-12-31 15:04:05.123"', '$.datetime("YYYY-MM-DD HH24:MI:SS.MS")');
+SELECT jsonb_path_query_array('"未知"', '$.datetime("YYYY-MM-DD")', silent => true);
+SELECT jsonb_path_exists_tz('["2026-12-31"]', '$[*] ? (@.datetime() < "2027-01-01 00:00:00+00".datetime())');
+SELECT jsonb_path_match_tz('"2026-12-31"', '$.datetime() < "2027-01-01 00:00:00+00".datetime()');
+SELECT jsonb_path_query_tz('"2026-12-31"', '$.timestamp_tz()');
+SELECT jsonb_path_query_first_tz('"2026-12-31"', '$.timestamp_tz()');
+SELECT jsonb_path_query_array_tz('"2026-12-31"', '$.timestamp_tz()');
+SELECT * FROM jsonb_path_query('[1,2]', '$[*]');
+SELECT count(*) AS null_rows FROM jsonb_path_query(NULL, '$');
+PREPARE jp(jsonb,jsonpath) AS SELECT jsonb_path_query_array($1,$2);
+EXECUTE jp('[1,2,3]','$[last,1]');
+EXECUTE jp('{"x":2.00}', '$.x');
+DEALLOCATE jp;
+CREATE TEMP TABLE doc_path (j json, b jsonb, p jsonpath);
+INSERT INTO doc_path VALUES ('{"x":1, "x":2.00}','{"x":1, "x":2.00}','$.x');
+SELECT j, b, p, jsonb_path_query_array(b,p) FROM doc_path;
+DROP TABLE doc_path;
+CREATE TABLE path_orders (id int PRIMARY KEY, doc jsonb, rule jsonpath);
+INSERT INTO path_orders VALUES
+(1, '{"0":"零","items":[{"n":0,"n":9007199254740993.00},{"n":2}]}', '$.items[*] ? (@.n >= $min).n'),
+(2, '{"items":[{"n":null},{"n":3}],"0":"一"}', 'strict $.items[last,0].n'),
+(3, '{}', NULL);
+SELECT id, doc #>> '{0}' AS name, doc #> '{items,-1,n}' AS tail,
+       jsonb_path_query_array(doc,rule,'{"min":100}') AS matches
+FROM path_orders WHERE rule IS NOT NULL ORDER BY id;
+PREPARE order_filter(jsonpath) AS SELECT id FROM path_orders WHERE doc @? $1 ORDER BY id;
+EXECUTE order_filter('$.items[*] ? (@.n == 3)');
+BEGIN;
+UPDATE path_orders SET doc = '{"items":[{"n":3}]}', rule = '$.items[0].n' WHERE id = 1;
+SELECT id, jsonb_path_query_first(doc,rule) AS n FROM path_orders WHERE id = 1;
+ROLLBACK;
+EXECUTE order_filter('$.items[*] ? (@.n > 100)');
+DEALLOCATE order_filter;
+SELECT count(*) AS missing FROM path_orders WHERE rule IS NULL;
+DROP TABLE path_orders;
+SELECT jsonb_path_query_array('{"a":[1,"x",{"xy":{"x":2.00}}],"b":23}',
+                              'strict $.a[2].xy.keyvalue()') AS nested;
+SELECT jsonb_path_query_array('{}', '$other.keyvalue()', '{"z":1,"other":{"a":2}}') AS variable;
+SELECT jsonb_path_query_array('{"a":{"abc":{"x":"中"}}}',
+                              '$.keyvalue().value.keyvalue().value.keyvalue()') AS generated;
+SELECT '{"k":7}'::jsonb @@ '$.keyvalue().keyvalue().id == 10000000000' AS operator_id;
+SET TIME ZONE 'America/New_York';
+SELECT jsonb_path_query_array_tz('["2026-01-01","2026-07-01"]', '$[*].timestamp_tz()');
+--error 0A000
+SELECT jsonb_path_query_array('"2026-12-31"', '$.timestamp_tz()',silent=>true);
+--error 54000
+SELECT jsonb_path_query_array('1', ('$' || repeat('[*]', 250))::jsonpath, silent => true);
+--error 54000
+SELECT jsonb_path_match('1', ('$' || repeat('[*]', 250) || ' == 1')::jsonpath, silent => true);
+--error 54000
+SELECT jsonb_path_match('1', ('$' || repeat('[*]', 250))::jsonpath, silent => true);
+--error 42704
+SELECT jsonb_path_match('1', '$missing == 1', silent => true);
+SELECT jsonb_path_match('{"a": [], "b": []}', '$.a == $.b') AS empty_match;
+--error 42601
+SELECT 'exists($.v == 999)'::jsonpath;
+--error 42601
+SELECT '$[($ == 2)]'::jsonpath;
+--error 42601
+SELECT '$ starts with 2'::jsonpath;
+--error 42601
+SELECT 'exists($.v) is unknown'::jsonpath;
+SELECT 'exists(1+2)'::jsonpath AS expression, '($ == 1) is unknown'::jsonpath AS predicate;
+SELECT jsonb_path_match('"abc"', '$ starts with $1abc', '{"1abc":"ab"}') AS prefix,
+       jsonb_path_match('"abc"', '$ like_regex "^a"') AS regex;
+SELECT '$.a.\*.b'::jsonpath AS field, 'stri\ct $[l\ast]'::jsonpath AS escaped;
+SELECT jsonb_path_query_array('{"*":1,"other":2}', '$.\*') AS field,
+       jsonb_path_query_array('{"*":1,"other":2}', '$.*') AS wildcard;
+--error 42601
+SELECT '$[\*]'::jsonpath;
+--error 42601
+SELECT '$[*]\? (@ == 1)'::jsonpath;
+SELECT '1 + 2 * 3 == 7 && 4 < 5 || 6 == 7'::jsonpath AS precedence;
+--error 22P02
+SELECT '/* x */'::jsonpath;
+--error 22P02
+SELECT '@\ude04X"'::jsonpath;
+--error 42601
+SELECT '$.x /*'::jsonpath;
+--error 54000
+SELECT (repeat('(', 64) || '$' || repeat(')', 64))::jsonpath;
+--error 54000
+SELECT ('$' || repeat(' + 1', 257))::jsonpath;
+--error 54000
+SELECT ('$' || repeat('.x', 1025))::jsonpath;
+-- The replacement would expand to 100 MB. Silent mode must not hide a memory error.
+--error 53200
+SELECT length(jsonb_path_query_array(to_jsonb(repeat('a',10000)),
+    ('$.replace("a","' || repeat('b',10000) || '")')::jsonpath, silent=>true)::text);
+SELECT jsonb_path_query_first('[1]', '$[0]') AS recovered;
+SELECT '{"a":{"x":3.00}}'::jsonb @@ 'strict $.a.x == 3' AS numeric_match,
+       '{"a":{"x":null}}'::jsonb @@ '$.a.x == null' AS json_null,
+       ('{"a":{"x":"3"}}'::jsonb @@ '$.a.x == 3') IS NULL AS mismatch,
+       '{"a":{"x":2}}'::jsonb @@ '$.a.x >= 3' AS below;
+SELECT '{"a":{}}'::jsonb @@ '$.a.x == 3' AS missing,
+       ('{"a":{}}'::jsonb @@ 'strict $.a.x == 3') IS NULL AS strict_missing,
+       '{"a":[{"x":3}]}'::jsonb @@ '$.a.x == 3' AS unwrap_parent,
+       '{"a":{"x":[1,3]}}'::jsonb @@ '$.a.x == 3' AS unwrap_leaf,
+       ('{"a":{"x":[3]}}'::jsonb @@ 'strict $.a.x == 3') IS NULL AS strict_leaf;
+SELECT jsonb_path_query_array('[{"a":{"x":2}},{"a":{"x":3}},{"a":{"x":[4]}},{}]',
+       '$[*] ? (@.a.x > 2).a.x') AS matched_fields;

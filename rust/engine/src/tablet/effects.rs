@@ -54,7 +54,9 @@ impl TabletStore {
                 self.start_backfill(id, version)
             }
             STAGE_BACKFILL | COMPLETE_BACKFILL => {
-                self.apply_backfill_record(payload, version, effect.kind == COMPLETE_BACKFILL)
+                self.apply_backfill_record(
+                    payload, version, effect.kind == COMPLETE_BACKFILL, super::publication::RunSource::Replay,
+                )
             }
             FINISH_BACKFILL => self.apply_backfill_finish(payload, version),
             _ => Err(Error::InvalidExport),

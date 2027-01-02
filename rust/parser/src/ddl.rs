@@ -16,6 +16,7 @@ pub use sql_types::postgres::routines::RoutineTarget;
 use crate::{
     ast::{ViewCheck, ViewDefinition},
     node::Node,
+    query::RelationName,
 };
 
 pub(crate) struct View {
@@ -378,19 +379,6 @@ impl Node {
     }
 }
 
-pub(crate) fn table_like_relation(node: &Node) -> &Node {
-    child(node, Kind::Relation).unwrap()
-}
-pub(crate) fn table_like_source(node: &Node) -> &Node {
-    &child(node, Kind::TableLikeSource).unwrap().children[0]
-}
-pub(crate) fn table_like_temporary(node: &Node) -> bool {
-    child(node, Kind::Temporary).is_some()
-}
-pub(crate) fn table_like_if_not_exists(node: &Node) -> bool {
-    child(node, Kind::IfNotExists).is_some()
-}
-
 pub(crate) struct Column {
     pub name: Node,
     pub data_type: Node,
@@ -697,7 +685,7 @@ impl Node {
             names: primary_key_columns(self),
             include: list(self, Kind::IndexInclude),
             hash: primary_key_method(self) == IndexMethod::Hash,
-            comment: primary_key_has_comment(self).then(|| primary_key_comment(self).as_text()),
+            comment: self.children.get(2).filter(|node| node.kind != Kind::Missing).map(Node::as_text),
         })
     }
 }
@@ -817,7 +805,7 @@ impl Node {
         let values = child(self, Kind::ExprList);
         Some(PartitionElementSyntax {
             kind,
-            name: crate::query::relation_name(relation).as_text(),
+            name: RelationName::from_node(relation).name.as_text(),
             engine: list(self, Kind::Engine).first().map(Node::as_text),
             values: values.map_or(&[], |node| &node.children),
             default_value: default_value.is_some(),
@@ -1305,11 +1293,8 @@ pub struct TableNameSyntax<'a> {
 
 impl<'a> TableNameSyntax<'a> {
     pub fn from_relation(relation: &'a Node) -> Self {
-        use crate::query::{relation_schema, relation_has_schema, relation_name};
-        Self {
-            table: relation_name(relation),
-            schema: relation_has_schema(relation).then(|| relation_schema(relation)),
-        }
+        let RelationName { schema, name } = RelationName::from_node(relation);
+        Self { table: name, schema }
     }
 }
 
@@ -1472,11 +1457,11 @@ impl Node {
     pub fn table_copy(&self) -> Option<TableCopySyntax<'_>> {
         let (source, destination, kind) = match self.kind {
             Kind::CreateTableLike => (
-                table_like_source(self),
-                table_like_relation(self),
+                &child(self, Kind::TableLikeSource)?.children[0],
+                child(self, Kind::Relation)?,
                 TableCopyKind::Like {
-                    temporary: table_like_temporary(self),
-                    if_not_exists: table_like_if_not_exists(self),
+                    temporary: child(self, Kind::Temporary).is_some(),
+                    if_not_exists: child(self, Kind::IfNotExists).is_some(),
                 },
             ),
             Kind::ForkTable => (fork_source(self), fork_destination(self), TableCopyKind::Fork),
@@ -1770,7 +1755,7 @@ impl Node {
             Kind::Repartition => Repartition(&self.children[0]),
             Kind::PartitionAdd => Add(&self.children),
             Kind::SubpartitionAdd => AddSubpartition {
-                parent: crate::query::relation_name(&self.children[0]).as_text(),
+                parent: RelationName::from_node(&self.children[0]).name.as_text(),
                 elements: &self.children[1].children,
             },
             Kind::PartitionDrop | Kind::PartitionTruncate | Kind::SubpartitionDrop
@@ -1965,14 +1950,6 @@ impl Node {
 
 fn index_column_has_direction(node: &Node) -> bool {
     node.children[1].kind != Kind::Missing
-}
-pub(crate) fn primary_key_has_comment(node: &Node) -> bool {
-    node.children
-        .get(2)
-        .is_some_and(|value| value.kind != Kind::Missing)
-}
-pub(crate) fn primary_key_comment(node: &Node) -> &Node {
-    &node.children[2]
 }
 
 pub struct CastSyntax<'a> {

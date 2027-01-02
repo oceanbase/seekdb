@@ -1,0 +1,19 @@
+x	z	e	i	arr
+1	1	f	f	[1]
+1	2	f	f	[1]
+1	3	f	f	[1]
+2	2	t	t	[2]
+2	3	t	t	[2]
+3	3	t	f	[3]
+x	i	n
+1	NULL	t
+2	t	t
+3	NULL	t
+x	i	a
+1	f	f
+2	t	t
+3	t	t
+x	i
+1	null
+2	null
+3	null

@@ -501,7 +501,7 @@ fn resume_leaf(
         let next = || -> error::Result<Option<Vec<ScalarValue>>> {
             let (key, value) = record?;
             let leaf = &table.leaves()[index];
-            let (data, writer) = leaf.codec().decode_with_writer(&key, &value, read.columns())?;
+            let (data, writer) = leaf.codec().decode_with_writer(&key, storage_row::RowView::Shared(&value), read.columns())?;
             let parent = table.codec().layout();
             let data = leaf.parent_row(parent, data)?;
             if !table.policy_allows(data.values(), false)? { return Ok(None); }
@@ -565,6 +565,25 @@ impl executor::ResumableReader for Access<'_> {
         // the index on the same snapshot and fetch heap rows only on demand.
         let heap = Resumable::new(memory, self, read, leaf.leaf()?.base.tablet);
         let mut keys = match (probe, key) {
+            (Probe::Secondary(read, _, id, _), IndexSearch::Tuple(physical_plan::TupleSearch {
+                heap: Some(HeapFetch::Inverted { query, .. }), ..
+            })) => {
+                if let Some(value) = super::postings::ordered_term(leaf, query) {
+                    check()?;
+                    let target = leaf.index_target(*id)?;
+                    let source = Resumable::new(memory, self, read, target.tablet);
+                    let mut keys = super::postings::signed(&source, target, value)?;
+                    return Ok(resume_locators(table.clone(), *index, extended.clone(), heap, move |_| {
+                        keys.next().map(|id| id.map(|n| row_store::RowKey::from_slice(&row_store::key(n))))
+                    }));
+                }
+                let (bitmap, charge) = super::postings::scan(read, leaf, *id, query, memory, check)?;
+                let mut keys = bitmap.keys();
+                return Ok(resume_locators(table.clone(), *index, extended.clone(), heap, move |_| {
+                    let _keep = &charge;
+                    keys.next().map(Ok)
+                }));
+            }
             (Probe::Secondary(read, IndexEncoding::Tuple, id, _), IndexSearch::Tuple(bounds))
                 if bounds.bitmap && matches!(bounds.heap, Some(
                     HeapFetch::BitmapPoints | HeapFetch::BitmapRecheck { points: true, .. }
@@ -613,7 +632,7 @@ impl executor::ResumableReader for Access<'_> {
                 if let (Probe::Secondary(read, IndexEncoding::Signed, id, format),
                     Some(HeapFetch::Member { position: 0, covered: true }), [value],
                     sql_types::postgres::Comparison::Eq, false) =
-                    (probe, bounds.heap, bounds.bound.as_slice(), bounds.comparison, bounds.bitmap)
+                    (probe, bounds.heap.as_ref(), bounds.bound.as_slice(), bounds.comparison, bounds.bitmap)
                 {
                     let read = Resumable::new(memory, self, read, leaf.index_target(*id)?.tablet);
                     let rows = covered_signed_point(&read, leaf, *id, format.clone(), value, extended.as_ref())?;
@@ -827,6 +846,26 @@ impl<'a> StoredCursor<'a> {
 impl Cursor for QueryCursor<'_> {
     type Error = error::Error;
 
+    fn visit_batch(
+        &mut self, layout: &RowLayout, limit: usize,
+        borrow: Option<values::JsonFields<usize>>, check: impl FnMut() -> error::Result<()>,
+        mut visit: impl FnMut(values::BatchRow<'_>) -> error::Result<bool>,
+    ) -> error::Result<usize> {
+        // Only a direct leaf has the parent layout without remapping.
+        // Policies, system columns and partition metrics need ordinary pulls.
+        if let Self::Stored(StoredCursor { cursors, extended: None }) = self {
+            if let [leaf] = cursors.as_mut_slice() {
+                if std::ptr::eq(leaf.table, leaf.parent)
+                    && !leaf.parent.has_row_security()
+                    && layout.len() == leaf.table.codec().layout().len()
+                {
+                    return leaf.rows.visit_batch(limit, borrow, check, visit);
+                }
+            }
+        }
+        self.visit_rows(layout, limit, check, |row| visit(values::BatchRow::Decoded(row)).map(|_| ()))
+    }
+
     fn advance(&mut self) -> error::Result<Option<impl RowAccess + '_>> {
         let (layout, row) = match self {
             Self::Stored(cursor) => return cursor.advance(|_, _| {}),
@@ -947,6 +986,20 @@ impl ScanReader for Access<'_> {
         }
     }
 
+    fn join_scan_slots(&self, table: &BindingId, mut slots: Vec<usize>) -> error::Result<Option<(usize, Vec<usize>)>> {
+        if !matches!(table.source, ScanSource::Stored(_)) {
+            return Ok(None);
+        }
+        let width = self.binding(table)?.table.codec().layout().len();
+        slots.retain(|&slot| slot < width);
+        // An unprojected scan includes tableoid and xmin. Asking for xmin
+        // preserves both slots, including when only the right side is output.
+        slots.push(width + 1);
+        slots.sort_unstable();
+        slots.dedup();
+        Ok(Some((width + 2, slots)))
+    }
+
     fn prepare_selected(
         &self,
         table: &BindingId,
@@ -1039,9 +1092,54 @@ impl<'tx> IndexReader for Access<'tx> {
             })?)
     }
 
+    fn covered_postings<'a>(
+        &'a self, base: &'a BaseRead, probe: &'a Probe,
+        proofs: &'a [physical_plan::PostingProof], count: &'a mut u64,
+        check: &'a mut dyn FnMut() -> error::Result<()>,
+    ) -> error::Result<executor::PostingRows<'a, error::Error>> {
+        use executor::PostingBatch;
+        use row_store::DenseLocators;
+        let BaseRead::Stored { table, reads, extended } = base else { return Err(sql_error::invalid_row()) };
+        let leaf = index_leaf(table, reads)?;
+        let Probe::Secondary(index, IndexEncoding::JsonbOps | IndexEncoding::JsonbPath, id, _) = probe
+            else { return Err(sql_error::invalid_row()) };
+        if table.has_row_security() || !leaf.codec().compact_primary() {
+            return Err(sql_error::invalid_row());
+        }
+        let width = extended.as_ref().unwrap_or_else(|| table.codec().layout()).len();
+        let codec = leaf.codec();
+        let mut charge = self.memory.reserve();
+        charge.grow(DenseLocators::MASK_BYTES)?;
+        let mut postings = super::postings::Intersection::open(index, leaf.index_target(*id)?, proofs, count, &mut charge)?;
+        let mut rows = DenseLocators::scan_postings(codec, &reads[0].1, move |check| postings.next(check), check);
+        Ok(Box::new(move |max, mut output| {
+            let _keep = &charge;
+            let mut covered = 0;
+            while covered < max.get() {
+                match rows.next().transpose()? {
+                    Some(row_store::PostingHit::Covered(id)) => {
+                        if let Some(dest) = &mut output {
+                            let mut values = vec![ScalarValue::NULL; width];
+                            values[codec.primary_slot()] = ScalarValue::bigint(id);
+                            dest.push(values);
+                        }
+                        covered += 1;
+                    }
+                    Some(row_store::PostingHit::Candidate(row, _)) => {
+                        let mut values = row.into_values();
+                        values.resize(width, ScalarValue::NULL);
+                        return Ok(Some(PostingBatch { covered, candidate: Some(values) }));
+                    }
+                    None => break,
+                }
+            }
+            Ok((covered != 0).then_some(PostingBatch { covered, candidate: None }))
+        }))
+    }
+
     fn tuple_rows<'a>(
         &'a self, base: &'a BaseRead, searches: &[(&'a Probe, &physical_plan::TupleSearch)],
-        bitmap_rows: Option<&mut Option<u64>>,
+        bitmap_rows: Option<&'a mut Option<u64>>,
         mut inputs: Option<&mut [executor::ProbeStats]>,
         check: &'a mut dyn FnMut() -> error::Result<()>,
     ) -> error::Result<Box<dyn Iterator<Item = error::Result<Vec<ScalarValue>>> + 'a>> {
@@ -1108,6 +1206,56 @@ impl<'tx> IndexReader for Access<'tx> {
             })));
         }
         let Probe::Secondary(index, encoding, id, format) = probe else { return Err(sql_error::invalid_row()) };
+        let fetch_bitmap = |bitmap: row_store::LocatorBitmap, charge: executor::Reservation,
+                            bitmap_rows: Option<&mut Option<u64>>| -> error::Result<_> {
+            let [(_, read)] = reads.as_slice() else { return Err(sql_error::invalid_row()) };
+            if let Some(rows) = bitmap_rows {
+                *rows = Some(bitmap.cardinality());
+            }
+            let rows = bitmap.keys().map(move |id| {
+                let _keep = &charge;
+                let mut point = scan(table, leaf, read, ScanBounds::Encoded(&id))?;
+                let (row, writer) = point.advance_with_writer()?.ok_or_else(sql_error::invalid_row)?;
+                finish(row.into_values(), writer)
+            });
+            Ok(Box::new(rows) as Box<dyn Iterator<Item = error::Result<Vec<ScalarValue>>> + 'a>)
+        };
+        if let Some(HeapFetch::Inverted { query, .. }) = &key.heap {
+            let [(_, read)] = reads.as_slice() else { return Err(sql_error::invalid_row()) };
+            let finish_hit = move |item: Result<(values::Row, Option<u32>), row_store::Error>| {
+                let (row, writer) = item?;
+                let row = leaf.parent_row(table.codec().layout(), row)?;
+                if !table.policy_allows(row.values(), false)? { return Err(sql_error::invalid_row()); }
+                finish(row.into_values(), writer)
+            };
+            if let Some(value) = super::postings::ordered_term(leaf, query) {
+                check()?;
+                let postings = super::postings::signed(index, leaf.index_target(*id)?, value)?;
+                let mut charge = self.memory.reserve();
+                charge.grow(row_store::DenseLocators::MASK_BYTES)?;
+                let mut count = bitmap_rows.map(|rows| rows.insert(0));
+                let postings = postings.inspect(move |entry| {
+                    let _keep = &charge;
+                    if let (Ok(_), Some(n)) = (entry, &mut count) { **n += 1; }
+                });
+                let rows = row_store::DenseLocators::scan_ordered(leaf.codec(), read, postings, check);
+                return Ok(Box::new(rows.map(finish_hit)));
+            }
+            let (bitmap, mut charge) = super::postings::scan(index, leaf, *id, query, self.memory, check)?;
+            let (dense, count) = match bitmap.into_dense() {
+                Ok(dense) => dense,
+                Err(sparse) => return fetch_bitmap(sparse, charge, bitmap_rows),
+            };
+            if let Some(rows) = bitmap_rows {
+                *rows = Some(count);
+            }
+            charge.grow(row_store::DenseLocators::MASK_BYTES)?;
+            let rows = dense.scan(leaf.codec(), read, check);
+            return Ok(Box::new(rows.map(move |item| {
+                let _keep = &charge;
+                finish_hit(item)
+            })));
+        }
         if key.bitmap && (*encoding == IndexEncoding::Signed && !key.bound.is_empty() || points || searches.len() > 1) {
             fn collect<T>(iter: impl Iterator<Item = T>, mut insert: impl FnMut(T) -> error::Result<()>,
                 count: Option<&mut u64>) -> error::Result<()> {
@@ -1216,7 +1364,7 @@ impl<'tx> IndexReader for Access<'tx> {
             })));
         }
         if let Some(physical_plan::HeapFetch::Member { position, covered }) =
-            key.heap.filter(|_| !key.bound.is_empty() && !before && !signed_range)
+            key.heap.as_ref().filter(|_| !key.bound.is_empty() && !before && !signed_range).cloned()
         {
             let [bound] = key.bound.as_slice() else { return Err(sql_error::invalid_row()) };
             let value = bound.clone();
@@ -1278,7 +1426,7 @@ impl<'tx> IndexReader for Access<'tx> {
         };
         // A subplan can request all system columns. Fetch its writers in
         // index order because a locator bitmap destroys the requested order.
-        let ordered_heap = key.heap.is_some_and(|action| !matches!(action, HeapFetch::BitmapRecheck { .. }));
+        let ordered_heap = key.heap.as_ref().is_some_and(|action| !matches!(action, HeapFetch::BitmapRecheck { .. }));
         if !key_only && (ordered_heap || (need_xid && !key.bitmap)) {
             let [(_, read)] = reads.as_slice() else { return Err(sql_error::invalid_row()) };
             return Ok(Box::new(rows.map(move |row| {
@@ -1297,16 +1445,7 @@ impl<'tx> IndexReader for Access<'tx> {
                 check()?;
                 charge.grow(bitmap.insert_entry(leaf.codec(), row?)?)?;
             }
-            let [(_, read)] = reads.as_slice() else { return Err(sql_error::invalid_row()) };
-            if let Some(rows) = bitmap_rows {
-                *rows = Some(bitmap.cardinality());
-            }
-            return Ok(Box::new(bitmap.keys().map(move |id| {
-                let _keep = &charge;
-                let mut point = scan(table, leaf, read, ScanBounds::Encoded(&id))?;
-                let (row, writer) = point.advance_with_writer()?.ok_or_else(sql_error::invalid_row)?;
-                finish(row.into_values(), writer)
-            })));
+            return fetch_bitmap(bitmap, charge, bitmap_rows);
         }
         let target = leaf.index_target(*id)?;
         if *encoding == IndexEncoding::Signed && (key.bound.is_empty() || signed_range) {

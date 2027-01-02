@@ -20,9 +20,6 @@ use physical_expr::InputSlot;
 use physical_plan::{Inner, InnerReuse, JoinMethod, JoinOutput, Projection, ProjectionItem};
 use sql_types::postgres::Comparison;
 
-pub(super) type Stream<'a, E> =
-    dyn FnMut(NonZeroUsize, Option<&mut Vec<Row>>) -> Result<Option<NonZeroUsize>, E> + 'a;
-
 pub(super) struct Product<'a, T, I> {
     join: &'a Operator<T, I>,
     outer: &'a Operator<T, I>,
@@ -84,7 +81,7 @@ impl<'a, T, I> Product<'a, T, I> {
     pub(super) fn open<R: StatementReader<Table = T, Index = I>>(
         self,
         ctx: Context<'_, R>,
-        consume: &mut impl FnMut(&mut Stream<'_, R::Error>, Option<usize>) -> Result<(), R::Error>,
+        consume: &mut impl FnMut(&mut batch::Stream<'_, R::Error>, Option<usize>) -> Result<(), R::Error>,
     ) -> Result<(), R::Error> {
         let Context {
             inputs,
@@ -422,14 +419,4 @@ impl ProductCursor<'_> {
         }
         Ok(NonZeroUsize::new(slice.len().max(1)))
     }
-}
-
-pub(super) fn drain<E: From<Error>>(source: &mut Stream<'_, E>) -> Result<i64, E> {
-    let mut count = 0i64;
-    while let Some(size) = source(NonZeroUsize::new(1024).unwrap(), None)? {
-        count = count
-            .checked_add(size.get() as i64)
-            .ok_or(Error::IntegerDomainOutOfRange)?;
-    }
-    Ok(count)
 }

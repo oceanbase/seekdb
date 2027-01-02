@@ -132,6 +132,8 @@ pub struct NodeStats {
     pub rows_removed: Option<u64>,
     /// Subset of rows_removed first rejected by the bitmap recheck.
     pub recheck_removed: Option<u64>,
+    /// Total heap rows actually fetched by a witness-capable posting scan.
+    pub heap_fetches: Option<u64>,
     pub build: Option<BuildStats>,
     pub probes: Option<ProbeStats>,
     pub cache: Option<CacheStats>,
@@ -335,6 +337,10 @@ impl PlanMetrics {
 
     pub(crate) fn record_filter<T, I>(&self, node: &physical_plan::Operator<T, I>, removed: u64) {
         self.update(node, |stats| *stats.rows_removed.get_or_insert(0) += removed);
+    }
+
+    pub(crate) fn record_heap_fetches<T, I>(&self, node: &physical_plan::Operator<T, I>, rows: u64) {
+        self.update(node, |stats| *stats.heap_fetches.get_or_insert(0) += rows);
     }
 
     pub(crate) fn record_recheck<T, I>(&self, node: &physical_plan::Operator<T, I>, removed: u64) {
@@ -579,6 +585,31 @@ pub trait Cursor {
     type Error;
     fn advance(&mut self) -> Result<Option<impl RowAccess + '_>, Self::Error>;
 
+    /// Give the consumer one row at a time. It may move values out of
+    /// the row, but must not retain a reference across cursor advances.
+    /// Returning false for a borrowed JSON projection requests the same
+    /// row decoded. A decoded row always completes the visit.
+    fn visit_batch(
+        &mut self, layout: &RowLayout, limit: usize,
+        _borrow: Option<values::JsonFields<usize>>, check: impl FnMut() -> Result<(), Self::Error>,
+        mut visit: impl FnMut(values::BatchRow<'_>) -> Result<bool, Self::Error>,
+    ) -> Result<usize, Self::Error>
+    where Self::Error: From<physical_expr::Error> {
+        self.visit_rows(layout, limit, check, |row| visit(values::BatchRow::Decoded(row)).map(|_| ()))
+    }
+
+    fn visit_rows(
+        &mut self, layout: &RowLayout, limit: usize,
+        mut check: impl FnMut() -> Result<(), Self::Error>, mut visit: impl FnMut(&mut [ScalarValue]) -> Result<(), Self::Error>,
+    ) -> Result<usize, Self::Error>
+    where Self::Error: From<physical_expr::Error> {
+        for index in 0..limit {
+            check()?;
+            let Some(row) = self.advance()? else { return Ok(index) };
+            visit(&mut row.into_row_values(layout).map_err(physical_expr::Error::from)?)?;
+        }
+        Ok(limit)
+    }
 }
 
 pub trait ReadTypes {
@@ -618,6 +649,11 @@ pub trait ScanReader: ReadTypes {
     }
     /// Live inputs must be read anew when the inner side is rescanned.
     fn cacheable(&self, _table: &Self::Table) -> bool { true }
+    /// Return the full left width and sparse scan slots without moving
+    /// the first right column. Readers with variable layouts can opt out.
+    fn join_scan_slots(&self, _table: &Self::Table, _slots: Vec<usize>) -> Result<Option<(usize, Vec<usize>)>, Self::Error> {
+        Ok(None)
+    }
     fn prepare_selected(&self, table: &Self::Table, _slots: &[usize]) -> Result<Self::Storage, Self::Error> {
         self.prepare(table)
     }
@@ -632,6 +668,18 @@ pub trait ScanReader: ReadTypes {
         self.scan(table, bounds)
     }
 }
+
+/// A run of proven hits followed by at most one row requiring recheck.
+/// Stop at the candidate to preserve evaluation order and LIMIT demand.
+pub struct PostingBatch {
+    pub covered: usize,
+    pub candidate: Option<Vec<ScalarValue>>,
+}
+
+/// Append proven rows only when the caller requests their values.
+pub type PostingRows<'a, E> = Box<dyn FnMut(
+    std::num::NonZeroUsize, Option<&mut Vec<Vec<ScalarValue>>>,
+) -> Result<Option<PostingBatch>, E> + 'a>;
 
 /// Lookup returns candidate primary keys. SQL fetches base rows from the
 /// same snapshot and rechecks the index predicate or join conditions.
@@ -657,9 +705,15 @@ pub trait IndexReader: ScanReader {
         Err(Self::invalid_row())
     }
 
+    fn covered_postings<'a>(
+        &'a self, base: &'a Self::Storage, probe: &'a Self::Probe,
+        proofs: &'a [physical_plan::PostingProof], count: &'a mut u64,
+        check: &'a mut dyn FnMut() -> Result<(), Self::Error>,
+    ) -> Result<PostingRows<'a, Self::Error>, Self::Error>;
+
     fn tuple_rows<'a>(
         &'a self, _base: &'a Self::Storage, _searches: &[(&'a Self::Probe, &physical_plan::TupleSearch)],
-        _bitmap_rows: Option<&mut Option<u64>>,
+        _bitmap_rows: Option<&'a mut Option<u64>>,
         _inputs: Option<&mut [ProbeStats]>,
         _check: &'a mut dyn FnMut() -> Result<(), Self::Error>,
     ) -> Result<Box<dyn Iterator<Item = Result<Vec<ScalarValue>, Self::Error>> + 'a>, Self::Error> {

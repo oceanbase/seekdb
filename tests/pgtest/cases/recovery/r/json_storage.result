@@ -1,0 +1,18 @@
+id	p	n	len
+1	$."a"	1.20	65536
+2	$."b"	2	NULL
+3	$[31]	32	NULL
+id	p	n	len
+1	$."a"	3.40	65536
+2	$."b"	2	NULL
+3	$[31]	4.50	NULL
+n	bytes
+55	10485760
+n	bytes	extra
+172.4500	9437184	9437184
+total
+172.4500
+paths	n	len	k
+257	30003	21694	1799
+paths	n	len	tail
+254	26942	19863	458

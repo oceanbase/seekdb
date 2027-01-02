@@ -24,6 +24,7 @@ This section helps you set up the development environment and get OceanBase seek
 Ready to contribute? This guide will help you get involved in the OceanBase community:
 
 1. [Commit code and submit a pull request](contributing.md) - Step-by-step guide to contributing code changes
+2. [JSON and JSONPath compatibility](json-roadmap.md) - PostgreSQL 19 milestones and acceptance criteria
 
 ---
 

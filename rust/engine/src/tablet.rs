@@ -45,7 +45,7 @@ use std::{
 
 use metadata::Key;
 use transaction::{
-    FrozenTabletData, PointChange, ScanRange,
+    ChangeValue, FrozenTabletData, PointChange, ScanRange,
     TabletFreezeBoundary, TabletId, TabletPublication, VisibleVersion,
 };
 
@@ -199,10 +199,6 @@ pub(crate) struct InstalledFlush {
 }
 
 impl InstalledFlush {
-    pub fn coverage(&self) -> TabletPublication {
-        self.coverage
-    }
-
     pub fn evict(
         &self,
         engine: &transaction::Engine,
@@ -407,14 +403,21 @@ impl TabletRead {
         let version = change.version;
         Ok(self.change_bytes(key, change)?.map(|value| VisibleRow {
             version,
-            value: Arc::from(value),
+            value: match value {
+                ChangeValue::Resident(bytes) => bytes,
+                ChangeValue::Materialized(bytes) => Arc::from(bytes),
+            },
         }))
     }
 
     #[inline(always)]
-    fn change_bytes(&self, key: &[u8], change: PointChange) -> Result<Option<Vec<u8>>, Error> {
+    fn change_bytes(&self, key: &[u8], change: PointChange) -> Result<Option<ChangeValue>, Error> {
         if change.is_delta {
-            return self.resolve_delta(key, &change).map(Some);
+            return self.resolve_delta(key, &change).map(ChangeValue::Materialized).map(Some);
+        }
+        if let (Some(ids), Some(ChangeValue::Resident(row))) = (&self.columns, &change.value) {
+            let projected = transaction::project_column_row(row, ids).map_err(Error::transaction)?;
+            return Ok(Some(ChangeValue::Materialized(projected)));
         }
         Ok(change.value)
     }
@@ -696,11 +699,11 @@ pub struct TabletScan {
     overlay_done: bool,
     done: bool,
     overlay: OverlayPage,
-    resume: Option<Vec<u8>>,
+    resume: Option<Arc<[u8]>>,
     returned: usize,
 }
 
-type OverlayPage = std::iter::Peekable<std::vec::IntoIter<(Vec<u8>, PointChange)>>;
+type OverlayPage = std::iter::Peekable<std::vec::IntoIter<transaction::SharedChange>>;
 
 enum ScanDisk {
     Unopened,
@@ -719,16 +722,40 @@ struct VersionCursor {
 enum ScanCandidate<'a> {
     Batch(storage::sstable::RowBatch<'a>),
     Resolved(PhysicalRow),
-    Memory(Vec<u8>, PointChange),
+    Memory(Arc<[u8]>, PointChange),
 }
 
 impl ScanCandidate<'_> {
+    #[inline]
+    fn visit_image<T>(
+        self, read: &TabletRead, mut visit: impl FnMut(&[u8], ScanVersion, storage_row::RowView<'_>) -> T,
+    ) -> Result<Option<T>, Error> {
+        use storage_row::RowView;
+        match self {
+            Self::Batch(mut batch) => batch.next_view(|key, version, value| {
+                value.map(|view| visit(key, ScanVersion::Committed { version }, view))
+            }).unwrap().map_err(Error::sstable),
+            Self::Resolved(row) => Ok(visible_entry(row)
+                .map(|(key, row)| visit(&key, ScanVersion::from_visible(row.version), RowView::Shared(&row.value)))),
+            Self::Memory(key, change) => {
+                let version = ScanVersion::from_visible(change.version);
+                Ok(read.change_bytes(&key, change)?.map(|bytes| {
+                    let view = match &bytes {
+                        ChangeValue::Resident(row) => RowView::Shared(row),
+                        ChangeValue::Materialized(row) => RowView::Borrowed(row),
+                    };
+                    visit(&key, version, view)
+                }))
+            }
+        }
+    }
+
     #[inline(always)]
     fn into_row(self, read: &TabletRead) -> Result<Option<(Vec<u8>, VisibleRow)>, Error> {
         match self {
             Self::Batch(mut batch) => Ok(visible_entry(batch.next().unwrap().map_err(Error::sstable)?)),
             Self::Resolved(row) => Ok(visible_entry(row)),
-            Self::Memory(key, change) => Ok(read.materialize_change(&key, change)?.map(|row| (key, row))),
+            Self::Memory(key, change) => Ok(read.materialize_change(&key, change)?.map(|row| (key.to_vec(), row))),
         }
     }
 }
@@ -783,13 +810,13 @@ impl ScanDisk {
 }
 
 impl TabletScan {
-    fn disk_rows(&self) -> disk_rows::Rows {
-        let bounds = self.read.pin.physical.key_range(
-            self.lower.as_ref().map(Vec::as_slice),
-            self.upper.as_ref().map(Vec::as_slice),
-        );
+    fn disk_rows(&self, candidates: Option<storage_row::KeyFilter>) -> disk_rows::Rows {
+        let lower = self.lower.as_ref().map(Vec::as_slice);
+        let upper = self.upper.as_ref().map(Vec::as_slice);
+        let bounds = self.read.pin.physical.key_range(lower, upper);
+        let prefix = storage::sstable::run::Prefix::for_range(lower, upper);
         self.read.pin.project_disk_rows(
-            bounds, self.reverse, disk_rows::VersionSelection::Snapshot(self.window),
+            bounds, self.reverse, disk_rows::VersionSelection::Snapshot { window: self.window, prefix, candidates },
             self.include_values, self.read.columns.clone(),
         )
     }
@@ -802,7 +829,7 @@ impl TabletScan {
     ) -> Result<(), E> {
         if self.done || self.returned == self.limit { return Ok(()); }
         // An uninterrupted batch can be drained without merging each row again.
-        self.open_disk();
+        self.open_disk(None);
         if matches!(self.disk, ScanDisk::Batches(_)) {
             self.load_overlay()?;
             if self.overlay.peek().is_none() {
@@ -824,22 +851,41 @@ impl TabletScan {
         &mut self,
         mut visit: impl FnMut(&[u8], ScanVersion, &[u8]) -> T,
     ) -> Result<Option<T>, Error> {
-        self.pull(|candidate, read| match candidate {
-            ScanCandidate::Batch(mut batch) => batch.next_with(|key, version, value| {
-                value.map(|bytes| visit(key, ScanVersion::Committed { version }, bytes))
-            }).unwrap().map_err(Error::sstable),
-            ScanCandidate::Resolved(row) => Ok(visible_entry(row)
-                .map(|(key, row)| visit(&key, ScanVersion::from_visible(row.version), &row.value))),
-            ScanCandidate::Memory(key, change) => {
-                let version = ScanVersion::from_visible(change.version);
-                Ok(read.change_bytes(&key, change)?.map(|bytes| visit(&key, version, &bytes)))
+        self.next_view(|key, version, row| visit(key, version, row.bytes()))
+    }
+
+    #[inline]
+    pub(crate) fn next_view<T>(
+        &mut self,
+        mut visit: impl FnMut(&[u8], ScanVersion, storage_row::RowView<'_>) -> T,
+    ) -> Result<Option<T>, Error> {
+        self.pull(|candidate, read| candidate.visit_image(read, &mut visit))
+    }
+
+    #[inline]
+    pub(crate) fn next_for_decode<T>(
+        &mut self, image: &mut Option<Arc<[u8]>>,
+        mut visit: impl FnMut(&[u8], storage_row::RowInput<'_>) -> T,
+    ) -> Result<Option<T>, Error> {
+        self.pull(|candidate, read| {
+            match candidate {
+                ScanCandidate::Batch(mut batch) => return batch.decode_with_buffer(image, |key, _, value| {
+                    value.map(|input| visit(key, input))
+                }).unwrap().map_err(Error::sstable),
+                ScanCandidate::Memory(ref key, ref change) if read.columns.is_some() => {
+                    if let Some(ChangeValue::Resident(row)) = &change.value {
+                        return Ok(Some(visit(key, storage_row::RowView::Unprojected(row).into())));
+                    }
+                }
+                _ => {}
             }
+            candidate.visit_image(read, |key, _, view| visit(key, view.into()))
         })
     }
 
-    fn open_disk(&mut self) {
+    pub(crate) fn open_disk(&mut self, candidates: Option<storage_row::KeyFilter>) {
         if !matches!(self.disk, ScanDisk::Unopened) { return; }
-        self.disk = match self.disk_rows() {
+        self.disk = match self.disk_rows(candidates) {
             disk_rows::Rows::Committed(rows) if self.single_version => ScanDisk::Batches(rows),
             rows => ScanDisk::Versions(Box::new(VersionCursor { rows: rows.peekable(), head: None })),
         };
@@ -863,13 +909,10 @@ impl TabletScan {
                 range.lower = Bound::Excluded(key);
             }
         }
-        let page = self
-            .read
-            .pin.overlay
-            .project_point_changes(range, self.include_values)
-            .map_err(Error::transaction)?;
+        let overlay = &self.read.pin.overlay;
+        let page = overlay.scan_row_views(range, self.include_values).map_err(Error::transaction)?;
         self.overlay_done = page.len() < PAGE_ROWS;
-        self.resume = page.last().map(|(key, _)| key.clone());
+        self.resume = page.last().map(|(key, _)| Arc::clone(key));
         self.overlay = page.into_iter().peekable();
         Ok(())
     }
@@ -882,7 +925,7 @@ impl TabletScan {
         if self.done || self.returned == self.limit { return Ok(None); }
         // Any early error terminates this cursor. Only a delivered row reopens it.
         self.done = true;
-        self.open_disk();
+        self.open_disk(None);
         loop {
             self.load_overlay()?;
             let Some(candidate) = self.disk.next_candidate(&mut self.overlay, self.reverse, self.window)? else {
@@ -903,7 +946,7 @@ impl TabletScan {
 
     fn next_key(&mut self) -> Option<Result<Vec<u8>, Error>> {
         self.pull(|candidate, read| match candidate {
-            ScanCandidate::Memory(key, change) => Ok(read.resolve_presence(&key, &change)?.then_some(key)),
+            ScanCandidate::Memory(key, change) => Ok(read.resolve_presence(&key, &change)?.then(|| key.to_vec())),
             disk => Ok(disk.into_row(read)?.map(|(key, _)| key)),
         }).transpose()
     }

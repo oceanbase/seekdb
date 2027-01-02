@@ -1,0 +1,7 @@
+--disable_query_log
+SELECT i, json_arrayagg(v NULL ON NULL) FILTER (WHERE keep) OVER (ORDER BY i) AS a, jsonb_agg_strict(v) FILTER (WHERE keep) OVER (ORDER BY i) AS b FROM (VALUES (1,1,false),(2,NULL,true),(3,3,NULL),(4,4,true)) t(i,v,keep) ORDER BY i;
+SELECT i, json_agg(12/i) FILTER (WHERE i <> 0) OVER (ORDER BY i ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS a FROM generate_series(-2,2) g(i) ORDER BY i;
+SELECT i, jsonb_object_agg_unique(k,12/i) FILTER (WHERE i > 0) OVER (PARTITION BY p ORDER BY i) AS obj FROM (VALUES (0,1,NULL),(1,1,'a'),(2,1,'b'),(-1,1,'a'),(-2,2,NULL)) t(i,p,k) ORDER BY i;
+SELECT i, json_object_agg(12/i,i) FILTER (WHERE i <> 0) OVER (ORDER BY i) AS obj FROM generate_series(0,2) g(i) ORDER BY i;
+--error 22030
+SELECT jsonb_object_agg_unique('k',i) FILTER (WHERE i>0) OVER () FROM generate_series(0,2) g(i);

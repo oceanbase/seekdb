@@ -35,6 +35,15 @@ pub enum IndexEncoding {
 }
 
 impl IndexEncoding {
+    fn jsonb_class(self) -> Option<json::postgres::gin::Class> {
+        use json::postgres::gin::Class;
+        match self {
+            Self::JsonbOps => Some(Class::Ops),
+            Self::JsonbPath => Some(Class::Path),
+            _ => None,
+        }
+    }
+
     pub fn inverted(self) -> bool {
         matches!(self, Self::JsonbOps | Self::JsonbPath | Self::Trigram | Self::IntArray)
     }

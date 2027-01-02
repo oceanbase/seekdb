@@ -15,37 +15,32 @@
 //! PostgreSQL jsonb text input and canonical output.
 //! Raw tokens retain numeric precision even for values beyond f64 and u64.
 
+pub mod jsonb;
 mod assignment;
 pub use assignment::{assign, AssignmentError};
 mod containment;
+pub mod gin;
 pub mod jsonpath;
 mod escape;
 mod syntax;
-pub use syntax::{exceeds_stack_budget, syntax_detail};
-pub use escape::EscapeError;
-mod ordering;
-pub use ordering::compare;
+mod raw;
+pub use syntax::{syntax_detail, validate_with_budget};
+pub use escape::{quote, unquote, EscapeError};
+pub use jsonb::compare;
 mod mutation;
 pub use mutation::{delete_key, delete_keys, delete_index, delete_path, insert_path, set_path, MutationError};
-pub use containment::{contains, entries, equal, path_keys};
+pub use containment::{contains, equal};
 
-use serde::de::{Deserializer, MapAccess, Visitor};
-use serde_json::value::RawValue;
 use std::collections::BTreeMap;
 
 #[derive(Debug)]
 pub enum Error {
     Syntax,
+    Invalid { end: usize, detail: String },
     Escape { kind: EscapeError, end: usize },
     NullCharacter,
     NumberRange,
     Depth,
-}
-
-impl From<serde_json::Error> for Error {
-    fn from(_: serde_json::Error) -> Self {
-        Self::Syntax
-    }
 }
 
 pub enum Subscript<'a> {
@@ -62,20 +57,20 @@ pub fn extract(
     jsonb: bool,
 ) -> Result<Option<String>, Error> {
     if !jsonb {
-        escape::check(input, true)?;
+        escape::check(input)?;
     }
-    let root: &RawValue = serde_json::from_str(input)?;
+    let root = input.trim();
     extract_value(child(root, key, jsonb)?, text)
 }
 
 /// Traverse raw slices to preserve JSON spelling and JSONB numeric precision. An empty path
 /// selects the root, while a missing or SQL NULL step yields SQL NULL.
 pub fn extract_path(input: &str, path: &[Option<String>], text: bool) -> Result<Option<String>, Error> {
-    escape::check(input, true)?;
-    let mut current: &RawValue = serde_json::from_str(input)?;
+    escape::check(input)?;
+    let mut current = input.trim();
     for step in path {
         let Some(key) = step.as_deref() else { return Ok(None) };
-        let selector = match current.get().as_bytes()[0] {
+        let selector = match current.as_bytes().first().copied().ok_or(Error::Syntax)? {
             b'{' => Subscript::Field(key),
             b'[' => {
                 let Ok(index) = key.trim_start_matches(|c: char| c.is_ascii_whitespace()).parse::<i32>() else {
@@ -91,16 +86,14 @@ pub fn extract_path(input: &str, path: &[Option<String>], text: bool) -> Result<
     extract_value(Some(current), text)
 }
 
-fn child<'a>(root: &'a RawValue, key: Subscript<'_>, jsonb: bool) -> Result<Option<&'a RawValue>, Error> {
-    let raw = root.get();
-    Ok(match (raw.as_bytes()[0], key) {
-        (b'{', Subscript::Field(key)) => serde_json::Deserializer::from_str(raw)
-            .deserialize_map(ObjectFields)?
+fn child<'a>(raw: &'a str, key: Subscript<'_>, jsonb: bool) -> Result<Option<&'a str>, Error> {
+    Ok(match (raw.as_bytes().first().copied().ok_or(Error::Syntax)?, key) {
+        (b'{', Subscript::Field(key)) => raw::fields(raw)?
             .into_iter()
             .rev()
             .find_map(|(name, value)| (name == key).then_some(value)),
         (b'[', Subscript::Element(index)) => {
-            let items: Vec<&RawValue> = serde_json::from_str(raw)?;
+            let items = array_elements(raw)?;
             let position = if index < 0 {
                 items.len() as i64 + index
             } else {
@@ -112,16 +105,16 @@ fn child<'a>(root: &'a RawValue, key: Subscript<'_>, jsonb: bool) -> Result<Opti
                 .copied()
         }
         (b'{' | b'[', _) => None,
-        (_, Subscript::Element(0 | -1)) if jsonb => Some(root),
+        (_, Subscript::Element(0 | -1)) if jsonb => Some(raw),
         _ => None,
     })
 }
 
-fn extract_value(child: Option<&RawValue>, text: bool) -> Result<Option<String>, Error> {
-    match child.map(RawValue::get) {
+fn extract_value(child: Option<&str>, text: bool) -> Result<Option<String>, Error> {
+    match child {
         None => Ok(None),
         Some("null") if text => Ok(None),
-        Some(s) if text && s.starts_with('"') => Ok(Some(serde_json::from_str(s)?)),
+        Some(s) if text && s.starts_with('"') => Ok(Some(escape::unquote(s)?.into_owned())),
         Some(s) => Ok(Some(s.to_owned())),
     }
 }
@@ -129,37 +122,22 @@ fn extract_value(child: Option<&RawValue>, text: bool) -> Result<Option<String>,
 /// Borrow the original JSON tokens, including the spelling of numbers
 /// and any duplicate keys in nested objects.
 pub fn array_elements(input: &str) -> Result<Vec<&str>, Error> {
-    let items: Vec<&RawValue> = serde_json::from_str(input)?;
-    Ok(items.into_iter().map(RawValue::get).collect())
+    let mut items = Vec::new();
+    raw::array(input, |value| items.push(value))?;
+    Ok(items)
 }
 
 /// Return raw elements or their text values. A JSON null is SQL NULL
 /// only for the text variants.
 pub fn array_entries(input: &str, text: bool) -> Result<Vec<Option<String>>, Error> {
-    let items: Vec<&RawValue> = serde_json::from_str(input)?;
+    let items = array_elements(input)?;
     items.into_iter().map(|item| extract_value(Some(item), text)).collect()
 }
 
 /// Count only top-level elements without allocating an array or parsing
 /// individual numbers into a machine numeric type.
 pub fn array_length(input: &str) -> Result<usize, Error> {
-    struct Length;
-    impl<'de> Visitor<'de> for Length {
-        type Value = usize;
-
-        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str("JSON array")
-        }
-
-        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<usize, A::Error> {
-            let mut n = 0;
-            while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {
-                n += 1;
-            }
-            Ok(n)
-        }
-    }
-    Ok(serde_json::Deserializer::from_str(input).deserialize_seq(Length)?)
+    raw::array(input, |_| {})
 }
 
 pub enum ObjectOutput {
@@ -171,12 +149,12 @@ pub enum ObjectOutput {
 /// Normalized JSONB has unique keys in PostgreSQL order. Keep raw value
 /// tokens for jsonb_each, including JSON null and arbitrary precision numbers.
 pub fn object_entries(input: &str, output: ObjectOutput) -> Result<Vec<(String, Option<String>)>, Error> {
-    serde_json::Deserializer::from_str(input).deserialize_map(ObjectFields)?
+    raw::fields(input)?
         .into_iter().map(|(name, raw)| {
             let value = match output {
                 ObjectOutput::Keys => None,
                 ObjectOutput::Text => extract_value(Some(raw), true)?,
-                ObjectOutput::Jsonb => Some(raw.get().to_owned()),
+                ObjectOutput::Jsonb => Some(raw.to_owned()),
             };
             Ok((name, value))
         }).collect()
@@ -185,46 +163,24 @@ pub fn object_entries(input: &str, output: ObjectOutput) -> Result<Vec<(String, 
 /// PostgreSQL tests only top-level keys and string array elements. JSONB
 /// stores a scalar string as a one-element raw scalar array.
 pub fn exists(input: &str, key: &str) -> Result<bool, Error> {
-    let root: &RawValue = serde_json::from_str(input)?;
-    let raw = root.get();
-    match raw.as_bytes()[0] {
-        b'{' => Ok(serde_json::Deserializer::from_str(raw).deserialize_map(ObjectFields)?
-            .iter().any(|(name, _)| name == key)),
-        b'[' => {
-            for item in serde_json::from_str::<Vec<&RawValue>>(raw)? {
-                if item.get().starts_with('"') && serde_json::from_str::<String>(item.get())? == key {
-                    return Ok(true);
-                }
-            }
-            Ok(false)
-        }
-        b'"' => Ok(serde_json::from_str::<String>(raw)? == key),
-        _ => Ok(false),
-    }
+    jsonb::Node::root(&jsonb::encode(input)?)?.exists(key)
 }
 
 /// A PostgreSQL json datum is validated text. In particular, an exponent
 /// outside the machine floating-point range is still syntactically valid.
 pub fn validate(input: &str) -> Result<(), Error> {
-    if serde_json::from_str::<&RawValue>(input).is_err() {
-        escape::check(input, false)?;
-        return Err(Error::Syntax);
-    }
-    Ok(())
+    validate_with_budget(input, usize::MAX)
 }
 
 pub fn normalize(input: &str) -> Result<String, Error> {
-    render(input, StripNulls::None, true).or_else(|error| {
-        escape::check(input, true)?;
-        Err(error)
-    })
+    jsonb::Node::root(&jsonb::encode(input)?)?.text()
 }
 
 /// Concatenation merges only the top level. Keep the raw numeric tokens
 /// and let the JSONB renderer apply rightmost-key precedence and ordering.
 pub fn concat(left: &str, right: &str) -> Result<String, Error> {
-    let left = serde_json::from_str::<&RawValue>(left)?.get();
-    let right = serde_json::from_str::<&RawValue>(right)?.get();
+    let left = raw::document(left)?;
+    let right = raw::document(right)?;
     let objects = left.starts_with('{') && right.starts_with('{');
     let (open, close) = if objects { ('{', '}') } else { ('[', ']') };
     let mut joined = String::with_capacity(left.len() + right.len() + 3);
@@ -242,7 +198,6 @@ pub fn concat(left: &str, right: &str) -> Result<String, Error> {
 
 #[derive(Clone, Copy, PartialEq)]
 enum StripNulls {
-    None,
     Objects,
     ObjectsAndArrays,
 }
@@ -252,12 +207,12 @@ pub fn strip_nulls(input: &str, arrays: bool) -> Result<String, Error> {
 }
 
 pub fn strip_text_nulls(input: &str, arrays: bool) -> Result<String, Error> {
-    escape::check(input, true)?;
+    escape::check(input)?;
     render(input, if arrays { StripNulls::ObjectsAndArrays } else { StripNulls::Objects }, false)
 }
 
 fn render(input: &str, strip_nulls: StripNulls, binary: bool) -> Result<String, Error> {
-    let raw: &RawValue = serde_json::from_str(input)?;
+    let raw = raw::document(input)?;
     let mut output = String::new();
     write_value(raw, &mut output, 0, strip_nulls, binary)?;
     Ok(output)
@@ -268,43 +223,22 @@ pub fn quoted(text: &str, out: &mut String) -> Result<(), Error> {
     if text.contains('\0') {
         return Err(Error::NullCharacter);
     }
-    out.push_str(&serde_json::to_string(text)?);
+    escape::append_quoted(text, out);
     Ok(())
 }
 
-// Keep repeated keys until their values have been checked. An invalid
-// Unicode escape or numeric overflow is still an error in a superseded key.
-struct ObjectFields;
-
-impl<'de> Visitor<'de> for ObjectFields {
-    type Value = Vec<(String, &'de RawValue)>;
-
-    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("JSON object")
-    }
-
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-        let mut fields = Vec::new();
-        while let Some(entry) = map.next_entry()? {
-            fields.push(entry);
-        }
-        Ok(fields)
-    }
-}
-
-fn write_value(value: &RawValue, out: &mut String, depth: u32, strip_nulls: StripNulls, binary: bool) -> Result<(), Error> {
+fn write_value(raw: &str, out: &mut String, depth: u32, strip_nulls: StripNulls, binary: bool) -> Result<(), Error> {
     if depth > super::DEFAULT_MAX_DEPTH {
         return Err(Error::Depth);
     }
-    let raw = value.get();
     match raw.as_bytes()[0] {
         b'{' if !binary => {
             // Text JSON retains duplicate keys and the original numeric tokens.
-            let fields = serde_json::Deserializer::from_str(raw).deserialize_map(ObjectFields)?;
+            let fields = raw::fields(raw)?;
             out.push('{');
             let mut first = true;
             for (key, child) in fields {
-                if child.get() == "null" && strip_nulls != StripNulls::None { continue; }
+                if child == "null" { continue; }
                 if !first { out.push(','); }
                 first = false;
                 quoted(&key, out)?;
@@ -316,16 +250,14 @@ fn write_value(value: &RawValue, out: &mut String, depth: u32, strip_nulls: Stri
         b'{' => {
             // Decoded key identity determines duplicates. Only the last value
             // survives, with shorter UTF-8 keys ordered first.
-            let fields = serde_json::Deserializer::from_str(raw).deserialize_map(ObjectFields)?;
+            let fields = raw::fields(raw)?;
             let mut normalized = BTreeMap::new();
             for (key, child) in fields {
                 let mut value = String::new();
                 write_value(child, &mut value, depth + 1, strip_nulls, binary)?;
                 normalized.insert((key.len(), key), value);
             }
-            if strip_nulls != StripNulls::None {
-                normalized.retain(|_, value| value != "null");
-            }
+            normalized.retain(|_, value| value != "null");
             out.push('{');
             for (i, ((_, key), child)) in normalized.into_iter().enumerate() {
                 if i > 0 {
@@ -338,10 +270,10 @@ fn write_value(value: &RawValue, out: &mut String, depth: u32, strip_nulls: Stri
             out.push('}');
         }
         b'[' => {
-            let items: Vec<&RawValue> = serde_json::from_str(raw)?;
+            let items = array_elements(raw)?;
             out.push('[');
             let items = items.into_iter().filter(|item| {
-                strip_nulls != StripNulls::ObjectsAndArrays || item.get() != "null"
+                strip_nulls != StripNulls::ObjectsAndArrays || *item != "null"
             });
             for (i, child) in items.enumerate() {
                 if i > 0 {
@@ -351,7 +283,7 @@ fn write_value(value: &RawValue, out: &mut String, depth: u32, strip_nulls: Stri
             }
             out.push(']');
         }
-        b'"' => quoted(&serde_json::from_str::<String>(raw)?, out)?,
+        b'"' => quoted(&escape::unquote(raw)?, out)?,
         b't' | b'f' | b'n' => out.push_str(raw),
         _ if binary => write_number(raw, out)?,
         _ => out.push_str(raw),
@@ -367,37 +299,42 @@ fn write_number(raw: &str, out: &mut String) -> Result<(), Error> {
         Some((s, exp)) => (s, exp.parse::<i32>().map_err(|_| Error::NumberRange)?),
         None => (unsigned, 0),
     };
-    let (_, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
     let scale = fraction.len() as i64 - i64::from(exp);
-    let digits = mantissa.replace('.', "");
-    let significant = digits.trim_start_matches('0');
-    let point = significant.len() as i64 - scale;
-    if scale > 16_383 || (!significant.is_empty() && point > 131_072) {
+    // Keep the significant digits in the two original slices. The scale
+    // includes leading fractional zeroes even when the integer part is zero.
+    let whole = whole.trim_start_matches('0');
+    let fraction = if whole.is_empty() { fraction.trim_start_matches('0') } else { fraction };
+    let digits = whole.len() + fraction.len();
+    let point = digits as i64 - scale;
+    if scale > 16_383 || (digits != 0 && point > 131_072) {
         return Err(Error::NumberRange);
     }
-    if significant.is_empty() {
+    if digits != 0 && raw.starts_with('-') {
+        out.push('-');
+    }
+    if digits == 0 || point <= 0 {
         out.push('0');
         if scale > 0 {
             out.push('.');
-            out.extend(std::iter::repeat_n('0', scale as usize));
+            out.extend(std::iter::repeat_n('0', (scale - digits as i64) as usize));
+            out.push_str(whole);
+            out.push_str(fraction);
         }
-        return Ok(());
-    }
-    if raw.starts_with('-') {
-        out.push('-');
-    }
-    if point <= 0 {
-        out.push_str("0.");
-        out.extend(std::iter::repeat_n('0', (-point) as usize));
-        out.push_str(significant);
     } else if scale <= 0 {
-        out.push_str(significant);
+        out.push_str(whole);
+        out.push_str(fraction);
         out.extend(std::iter::repeat_n('0', (-scale) as usize));
     } else {
-        let (before, after) = significant.split_at(point as usize);
-        out.push_str(before);
+        // The new point can fall on either side of the input point.
+        let point = point as usize;
+        let (left, right) = whole.split_at(point.min(whole.len()));
+        let (prefix, suffix) = fraction.split_at(point.saturating_sub(whole.len()));
+        out.push_str(left);
+        out.push_str(prefix);
         out.push('.');
-        out.push_str(after);
+        out.push_str(right);
+        out.push_str(suffix);
     }
     Ok(())
 }
@@ -406,38 +343,7 @@ fn write_number(raw: &str, out: &mut String) -> Result<(), Error> {
 /// keys precede all values, with one four-byte JEntry for each key and value.
 /// Root scalars are stored in a one-element container.
 pub fn binary_size(input: &str) -> Result<usize, Error> {
-    let raw: &RawValue = serde_json::from_str(input)?;
-    let start = if matches!(raw.get().as_bytes()[0], b'{' | b'[') { 4 } else { 12 };
-    end_offset(raw, start, 0)
-}
-
-fn end_offset(value: &RawValue, offset: usize, depth: u32) -> Result<usize, Error> {
-    if depth > super::DEFAULT_MAX_DEPTH {
-        return Err(Error::Depth);
-    }
-    let raw = value.get();
-    match raw.as_bytes()[0] {
-        b'{' => {
-            let fields = serde_json::Deserializer::from_str(raw).deserialize_map(ObjectFields)?;
-            let mut end = offset.next_multiple_of(4) + 4 + fields.len() * 8;
-            end += fields.iter().map(|(key, _)| key.len()).sum::<usize>();
-            for (_, child) in fields {
-                end = end_offset(child, end, depth + 1)?;
-            }
-            Ok(end)
-        }
-        b'[' => {
-            let items: Vec<&RawValue> = serde_json::from_str(raw)?;
-            let mut end = offset.next_multiple_of(4) + 4 + items.len() * 4;
-            for child in items {
-                end = end_offset(child, end, depth + 1)?;
-            }
-            Ok(end)
-        }
-        b'"' => Ok(offset + serde_json::from_str::<String>(raw)?.len()),
-        b't' | b'f' | b'n' => Ok(offset),
-        _ => Ok(offset.next_multiple_of(4) + numeric_size(raw)),
-    }
+    jsonb::Node::root(&jsonb::encode(input)?)?.pg_size()
 }
 
 // Numeric groups four decimal digits per base-10000 digit. Leading and
@@ -458,4 +364,24 @@ fn numeric_size(raw: &str) -> usize {
     };
     let short = fraction.len() <= 63 && (-64..=63).contains(&weight);
     (if short { 6 } else { 8 }) + 2 * count
+}
+
+/// Compare decoded names within each object. Nested objects start a new
+/// namespace even when siblings use the same keys.
+pub fn has_unique_keys(input: &str) -> Result<bool, Error> {
+    use std::collections::HashSet;
+    let mut scopes: Vec<HashSet<String>> = Vec::new();
+    let mut unique = true;
+    syntax::parse(input, usize::MAX, false, |event,depth,raw| {
+        match event {
+            syntax::Event::Key(_) => {
+                scopes.resize_with(depth, HashSet::new);
+                unique &= scopes[depth-1].insert(escape::unquote(raw)?.into_owned());
+            }
+            syntax::Event::Container { .. } => scopes.truncate(depth),
+            _=>{}
+        }
+        Ok(())
+    })?;
+    Ok(unique)
 }

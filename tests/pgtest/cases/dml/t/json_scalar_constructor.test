@@ -1,0 +1,19 @@
+--disable_query_log
+CREATE TABLE json_args(k text, v bigint, label varchar, active bool);
+INSERT INTO json_args VALUES ('n',1,'a',true), ('x',2,'b',false), ('n',NULL,'c',true);
+SELECT sum((jsonb_build_object(k,v)->>'n')::int) AS single FROM json_args;
+SELECT sum((jsonb_build_object('n',11,k,v)->'n')::int) AS last_wins FROM json_args;
+SELECT sum((jsonb_build_object(k,v,'n',13)->>'n')::int) AS constant_wins FROM json_args;
+SELECT sum((jsonb_build_array(label,active,NULL,v)->>(-1))::int) AS last_item FROM json_args;
+SELECT count((jsonb_build_array(v)->>1)::int) AS missing FROM json_args;
+CREATE SEQUENCE json_calls;
+SELECT sum((jsonb_build_array(nextval('json_calls'),v)->>1)::int) AS with_call FROM json_args;
+SELECT last_value FROM json_calls;
+INSERT INTO json_args VALUES ('n',32768,'limit',true);
+--error 22003
+SELECT sum((jsonb_build_object(k,v)->>'n')::int2) FROM json_args;
+INSERT INTO json_args VALUES (NULL,4,'err',false);
+--error 22023
+SELECT sum((jsonb_build_object('n',v,k,0)->>'n')::int) FROM json_args;
+DROP TABLE json_args;
+DROP SEQUENCE json_calls;

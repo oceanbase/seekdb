@@ -41,6 +41,13 @@ pub(super) struct Clock {
     abbreviation: Option<Zone>,
 }
 
+fn overflow(raw: &str) -> FunctionError {
+    FunctionError::Function(Box::new(Diagnostic::error(
+        SqlState::DATETIME_FIELD_OVERFLOW,
+        format!(r#"date/time field value out of range: "{raw}""#),
+    )))
+}
+
 impl Clock {
     pub(super) fn consume(
         &mut self,
@@ -147,18 +154,12 @@ impl Clock {
         Ok(true)
     }
 
-    pub(super) fn timestamp(
-        self,
-        date: Date,
-        raw: &str,
-        default: Option<&dyn TimestampTimeZone>,
-    ) -> Result<i64, FunctionError> {
-        let overflow = || {
-            FunctionError::Function(Box::new(Diagnostic::error(
-                SqlState::DATETIME_FIELD_OVERFLOW,
-                format!(r#"date/time field value out of range: "{raw}""#),
-            )))
-        };
+    pub(super) fn has_time(&self) -> bool {
+        self.hour.is_some() || self.minute.is_some() || self.second.is_some()
+            || self.since_midnight.is_some() || self.ms.is_some() || self.us.is_some()
+    }
+
+    pub(super) fn parts(self, raw: &str) -> Result<(i64, Option<Zone>), FunctionError> {
         let total = self.since_midnight.unwrap_or(0);
         let mut hour = self.hour.unwrap_or(total / 3600);
         let minute = self.minute.unwrap_or(total / 60 % 60);
@@ -181,7 +182,7 @@ impl Clock {
             || !(0..60).contains(&second)
             || !(0..1_000_000).contains(&fraction)
         {
-            return Err(overflow());
+            return Err(overflow(raw));
         }
         let zone = if self.zone_hours.is_some() || self.zone_minutes.is_some() {
             let hours = self.zone_hours.unwrap_or(0);
@@ -199,11 +200,22 @@ impl Clock {
             self.abbreviation
         };
         let time = i64::from(hour * 3600 + minute * 60 + second) * 1_000_000 + fraction;
+        Ok((time, zone))
+    }
+
+    pub(super) fn timestamp(
+        self,
+        date: Date,
+        raw: &str,
+        default: Option<&dyn TimestampTimeZone>,
+    ) -> Result<i64, FunctionError> {
+        let precision = self.precision.unwrap_or(6);
+        let (time, zone) = self.parts(raw)?;
         let wall = i64::from(date.wire_days())
             .checked_mul(timestamp::DAY)
             .and_then(|midnight| midnight.checked_add(time))
-            .ok_or_else(overflow)?;
+            .ok_or_else(|| overflow(raw))?;
         let utc = timestamp_input::resolve_zone(raw, wall, Oid::TIMESTAMPTZ, zone, default)?;
-        timestamp::round(utc, self.precision.unwrap_or(6)).ok_or_else(overflow)
+        timestamp::round(utc, precision).ok_or_else(|| overflow(raw))
     }
 }

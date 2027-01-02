@@ -10,3 +10,10 @@ SELECT * FROM pg_input_error_info('"\v"','jsonb');
 SELECT * FROM pg_input_error_info('true false','json');
 SELECT * FROM pg_input_error_info('{"你好": 1, 世界: 2}','json');
 SELECT pg_input_is_valid('[null,{"a":-1.7e+5}]','json') AS valid;
+SELECT pg_input_is_valid('1e200000','json') AS raw_number,
+       pg_input_is_valid('1e200000','jsonb') AS numeric_overflow,
+       length(('1e400'::jsonb)::text) AS digits;
+SELECT pg_input_is_valid('[-.1]','json') AS no_whole,
+       pg_input_is_valid('[0.]','json') AS no_fraction,
+       pg_input_is_valid('1e+','jsonb') AS no_exponent,
+       pg_input_is_valid('[1,]','jsonb') AS trailing_comma;

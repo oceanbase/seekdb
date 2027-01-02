@@ -1,0 +1,55 @@
+--disable_query_log
+--error 22P02
+SELECT JSON_QUERY(jsonb'{"rec": "[1,2]"}', '$.rec' returning int4range keep quotes error on error);
+SELECT JSON_QUERY(jsonb'{"rec": "[1,2]"}', '$.rec' returning int4range omit quotes error on error);
+--error 22P02
+SELECT JSON_VALUE('"abc"', '$' RETURNING int4range ERROR ON ERROR);
+--error 22P02
+SELECT JSON_VALUE('"[1]"', '$' RETURNING int4range ERROR ON ERROR);
+--error 22P02
+SELECT JSON_VALUE('"[1,2"', '$' RETURNING int4range ERROR ON ERROR);
+--error 22P02
+SELECT JSON_VALUE('"[1,2,3]"', '$' RETURNING int4range ERROR ON ERROR);
+--error 22P02
+SELECT JSON_VALUE('"[1,2]xx"', '$' RETURNING int4range ERROR ON ERROR);
+--error 22P02
+SELECT JSON_VALUE('"[a,2]"', '$' RETURNING int4range ERROR ON ERROR);
+--error 22003
+SELECT JSON_VALUE('"[1,999999999999]"', '$' RETURNING int4range ERROR ON ERROR);
+--error 22000
+SELECT JSON_VALUE('"[3,2)"', '$' RETURNING int4range ERROR ON ERROR);
+--error 22003
+SELECT JSON_VALUE('"[3,2147483647]"', '$' RETURNING int4range ERROR ON ERROR);
+SELECT JSON_VALUE('"[\u00221\u0022,\u00222\u0022]"', '$' RETURNING int4range ERROR ON ERROR);
+--error 22P02
+SELECT JSON_VALUE('"["', '$' RETURNING int4range ERROR ON ERROR);
+--error 22P02
+SELECT JSON_VALUE('"[1,"', '$' RETURNING int4range ERROR ON ERROR);
+SELECT JSON_VALUE('"abc"', '$' RETURNING int4range DEFAULT '[1,2]' ON ERROR);
+--error 22P02
+SELECT JSON_VALUE('""', '$' RETURNING int4range ERROR ON ERROR);
+--error 22P02
+SELECT JSON_VALUE('"empty extra"', '$' RETURNING int4range ERROR ON ERROR);
+SELECT JSON_VALUE('"  [ 1 , 3 ]  "', '$' RETURNING int4range ERROR ON ERROR);
+--error 22P02
+SELECT JSON_VALUE('"[1, )"', '$' RETURNING int4range ERROR ON ERROR);
+--error 22P02
+SELECT JSON_VALUE('"[\u00221,2\u0022,3]"', '$' RETURNING int4range ERROR ON ERROR);
+--error 22P02
+SELECT JSON_VALUE('"[1,\u00222\u0022\u00223\u0022]"', '$' RETURNING int4range ERROR ON ERROR);
+--error 22P02
+SELECT JSON_VALUE('"[1,2\u0022]"', '$' RETURNING int4range ERROR ON ERROR);
+--error 22P02
+SELECT JSON_VALUE('"[1,2\u005c]"', '$' RETURNING int4range ERROR ON ERROR);
+--error 22P02
+SELECT JSON_VALUE('"[1,2\u005c"', '$' RETURNING int4range ERROR ON ERROR);
+--error 22P02
+SELECT JSON_VALUE('"[1,2(]"', '$' RETURNING int4range ERROR ON ERROR);
+--error 22P02
+SELECT JSON_VALUE('"[1,2["', '$' RETURNING int4range ERROR ON ERROR);
+--error 22P02
+SELECT JSON_VALUE('"[1,2]  a "', '$' RETURNING int4range ERROR ON ERROR);
+SELECT JSON_VALUE('"[01,0x03)"', '$' RETURNING int4range ERROR ON ERROR);
+--error 22P02
+SELECT JSON_VALUE('"[\u0022\u0022,2)"', '$' RETURNING int4range ERROR ON ERROR);
+SELECT JSON_VALUE('"[1,2\u005c3]"', '$' RETURNING int4range ERROR ON ERROR);

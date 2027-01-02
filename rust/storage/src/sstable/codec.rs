@@ -18,7 +18,7 @@ use compression::{zlib, zstd};
 pub use crate::sstable::micro_block::RowStoreType;
 use crate::sstable::micro_block::{
     Block, BlockWriter, BorrowedDatum, Cell, ColumnSpec, Error, FlatBlock, FlatRow,
-    Projection, Result, RowRange, RowRef, WriterConfig,
+    Projection, ProjectionCell, Result, RowRange, RowRef, WriterConfig,
 };
 use std::{borrow::Cow, ops::Bound};
 use storage_row::{Layout, StorageType};
@@ -35,6 +35,37 @@ pub enum Compression {
     #[default]
     Zstd = 1,
     Zlib = 2,
+}
+
+impl Compression {
+    /// Only compressed payloads carry a codec tag.
+    pub(super) fn from_tag(tag: u8) -> Result<Self> {
+        match tag {
+            1 => Ok(Self::Zstd),
+            2 => Ok(Self::Zlib),
+            _ => Err(Error::InvalidData),
+        }
+    }
+
+    pub(super) fn compress(self, raw: &[u8], dst: &mut [u8]) -> Option<usize> {
+        match self {
+            Self::Off => None,
+            Self::Zstd => zstd::compress(raw, dst).ok(),
+            Self::Zlib => zlib::zlib_compress(raw, dst, 1).ok(),
+        }
+    }
+
+    pub(super) fn expand_into(self, body: &[u8], output: &mut [u8]) -> Result<()> {
+        let actual = match self {
+            Self::Zstd => decode_frame(body, output)?,
+            Self::Zlib => zlib::zlib_decompress_complete(body, output).map_err(|_| Error::InvalidData)?,
+            Self::Off => return Err(Error::InvalidData),
+        };
+        if actual != output.len() {
+            return Err(Error::InvalidData);
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -123,11 +154,7 @@ impl BlockPolicy {
         let raw = encoded.as_deref().unwrap_or(flat);
         let mut out = vec![0; HEADER + raw.len()];
         let dst = &mut out[HEADER..];
-        let size = match self.compression {
-            Compression::Off => None,
-            Compression::Zstd => zstd::compress(raw, dst).ok(),
-            Compression::Zlib => zlib::zlib_compress(raw, dst, 1).ok(),
-        };
+        let size = self.compression.compress(raw, dst);
         // Pay the per-read decompression cost only for at least 1/8 savings.
         // Compare complete representations: only plain Flat omits the envelope.
         let plain = if encoded.is_some() { HEADER + raw.len() } else { flat.len() };
@@ -168,12 +195,15 @@ pub(super) enum Selection<'a> {
 /// across the whole micro-block, including nested column references.
 #[derive(Default)]
 pub(super) struct Scratch {
-    decoder: zstd::Decoder,
     decoded: Vec<u8>,
     visiting: Vec<usize>,
 }
 
 impl Scratch {
+    pub(super) fn decoded(&self) -> &[u8] {
+        &self.decoded
+    }
+
     pub(super) fn reset(&mut self) {
         self.decoded.clear();
         self.visiting.clear();
@@ -182,21 +212,30 @@ impl Scratch {
 
 pub(super) enum Row<'b, 'a> {
     Flat(FlatRow<'a>),
+    // A key, tag and value share one cluster on narrow index rows.
+    Triple([Cell<'a>; 3]),
     Encoded(&'b Block<'a>, RowRef<'a>, &'b mut Scratch),
 }
 
-impl Row<'_, '_> {
+impl<'a> Row<'_, 'a> {
+    #[inline(always)]
+    pub(super) fn project(&mut self, column: usize) -> Result<ProjectionCell<'a>> {
+        match self {
+            Self::Flat(row) => row.cell(column).map(ProjectionCell::Borrowed),
+            Self::Triple(cells) => Ok(ProjectionCell::Borrowed(cells.get(column).copied().unwrap_or(Cell::Nop))),
+            Self::Encoded(block, row, scratch) => block.project_cell_with_scratch(
+                *row, column, &mut scratch.decoded, &mut scratch.visiting,
+            ),
+        }
+    }
+
     #[inline(always)]
     pub(super) fn cell(&mut self, column: usize) -> Result<Cell<'_>> {
-        match self {
-            Self::Flat(row) => row.cell(column),
-            Self::Encoded(block, row, scratch) => {
-                let cell = block.project_cell_with_scratch(
-                    *row, column, &mut scratch.decoded, &mut scratch.visiting,
-                )?;
-                cell.resolve(&scratch.decoded)
-            }
-        }
+        let cell = self.project(column)?;
+        cell.resolve(match self {
+            Self::Flat(_) | Self::Triple(_) => &[],
+            Self::Encoded(_, _, scratch) => scratch.decoded(),
+        })
     }
 }
 
@@ -205,12 +244,27 @@ pub(super) enum Reader<'a> {
     Encoded(Block<'a>),
 }
 
+// A posting lookup can open many short-lived cursors on one thread. A
+// complete frame borrows no bytes afterwards, so share one native workspace
+// across those cursors. Never return a failed decoder to the cache.
+fn decode_frame(body: &[u8], output: &mut [u8]) -> Result<usize> {
+    use std::cell::Cell;
+
+    thread_local! {
+        static IDLE: Cell<Option<zstd::Decoder>> = const { Cell::new(None) };
+    }
+
+    let mut decoder = IDLE.try_with(Cell::take).ok().flatten().unwrap_or_default();
+    let size = decoder.decode_frame(body, output).map_err(|_| Error::InvalidData)?;
+    let _ = IDLE.try_with(|idle| idle.set(Some(decoder)));
+    Ok(size)
+}
+
 /// Keep the encoding tag but normalize compressed children to the plain
 /// envelope so the cache is independent of the calling query's selection.
 fn expand<'a>(
     bytes: &'a [u8],
     scratch: &'a mut Vec<u8>,
-    decoder: &mut zstd::Decoder,
 ) -> Result<&'a [u8]> {
     if !bytes.starts_with(MAGIC) {
         return Ok(bytes);
@@ -226,15 +280,7 @@ fn expand<'a>(
             scratch.resize(HEADER + len, 0);
             scratch[..HEADER].copy_from_slice(&bytes[..HEADER]);
             scratch[5] = 0;
-            let output = &mut scratch[HEADER..];
-            let actual = if kind == 1 {
-                decoder.decode_frame(body, output).map_err(|_| Error::InvalidData)?
-            } else {
-                zlib::zlib_decompress_complete(body, output).map_err(|_| Error::InvalidData)?
-            };
-            if actual != len {
-                return Err(Error::InvalidData);
-            }
+            Compression::from_tag(kind)?.expand_into(body, &mut scratch[HEADER..])?;
             Ok(scratch)
         }
         _ => Err(Error::InvalidData),
@@ -245,18 +291,16 @@ impl<'a> Reader<'a> {
     pub(super) fn open(
         bytes: &'a [u8],
         buffer: &'a mut Vec<u8>,
-        scratch: &mut Scratch,
     ) -> Result<Self> {
-        Self::open_with_bytes(bytes, buffer, scratch).map(|(reader, _)| reader)
+        Self::open_with_bytes(bytes, buffer).map(|(reader, _)| reader)
     }
 
     /// The point cache retains the expanded envelope, independent of the projection.
     pub(super) fn open_with_bytes(
         bytes: &'a [u8],
         buffer: &'a mut Vec<u8>,
-        scratch: &mut Scratch,
     ) -> Result<(Self, &'a [u8])> {
-        let bytes = expand(bytes, buffer, &mut scratch.decoder)?;
+        let bytes = expand(bytes, buffer)?;
         Ok((Self::expanded(bytes)?, bytes))
     }
 
@@ -293,23 +337,23 @@ impl<'a> Reader<'a> {
     #[inline(always)]
     pub(super) fn row<'b>(&'b self, id: usize, scratch: &'b mut Scratch) -> Result<Row<'b, 'a>> {
         match self {
+            Self::Flat(block) if block.column_count() == 3 => Ok(Row::Triple(block.cells(id)?)),
             Self::Flat(block) => Ok(Row::Flat(block.row(id)?)),
             Self::Encoded(block) => Ok(Row::Encoded(block, block.row(id)?, scratch)),
         }
     }
 
     pub(super) fn positions(&self, selection: Selection<'_>) -> Result<std::ops::Range<usize>> {
-        let Self::Encoded(block) = self else {
-            // The cursor applies both exact bounds to flat rows.
-            return Ok(0..self.row_count());
-        };
-        let count = block.row_count();
-        // Native SSTables store the full physical key in one binary column.
+        let count = self.row_count();
+        // Both layouts store the complete physical key in the first binary
+        // column. Restrict the boundary blocks before decoding payload cells.
         let bound = |key: &[u8], lower, start| {
             let range = RowRange::new(start, count)?;
-            block.find_rowkey_bound_by::<Error>(1, lower, range, |row| {
-                Ok(key.cmp(row.get(0)?.bytes()?))
-            }).map(|bound| bound.row)
+            let compare = |row: &crate::sstable::micro_block::RowkeyCells<'_>| Ok::<_, Error>(key.cmp(row.get(0)?.bytes()?));
+            match self {
+                Self::Flat(block) => block.find_rowkey_bound_by(1, lower, range, compare),
+                Self::Encoded(block) => block.find_rowkey_bound_by(1, lower, range, compare),
+            }.map(|bound| bound.row)
         };
         let (lo, hi) = match selection {
             Selection::First(key) => {

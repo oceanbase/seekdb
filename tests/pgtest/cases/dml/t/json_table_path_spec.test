@@ -1,0 +1,16 @@
+--disable_query_log
+SELECT * FROM JSON_TABLE('{"foo":7}', (('$')) COLUMNS (foo int));
+--error 0A000
+SELECT * FROM JSON_TABLE('{}', '$' || '.a' COLUMNS (foo int));
+--error 0A000
+SELECT * FROM JSON_TABLE('{}', ('$.a'::text) COLUMNS (foo int));
+--error 0A000
+SELECT * FROM JSON_TABLE('{}', 42 COLUMNS (foo int));
+--error 0A000
+SELECT * FROM JSON_TABLE('{}', missing COLUMNS (foo int));
+--error 0A000
+SELECT * FROM JSON_TABLE('{}', NULL COLUMNS (foo int));
+--error 42601
+SELECT * FROM JSON_TABLE('{}', '$' COLUMNS (foo int PATH '$' || '.a'));
+--error 42601
+SELECT * FROM JSON_TABLE('{}', '$' COLUMNS (NESTED PATH '$' || '.a' COLUMNS(foo int)));

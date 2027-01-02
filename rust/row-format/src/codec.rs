@@ -16,7 +16,7 @@ use catalog_types::column_history::{ColumnDefinition, ColumnKind};
 use catalog_types::integer_defaults::{decode_integer, IntegerDefault};
 use catalog_types::native_table::VersionedColumns;
 use catalog_types::{Column, ColumnVisibility, ColumnWidth};
-use storage_row::{Encoder, Layout, StorageType};
+use storage_row::{Encoder, Layout, RowInput, RowView, StorageType};
 use sql_types::{ColumnDesc, RowLayout};
 use sql_types::{IntegerWidth, SqlType};
 use values::{Row, ScalarValue, ScalarValueView};
@@ -243,15 +243,18 @@ impl RowCodec {
         Ok(RowKey::from_vec(bytes))
     }
 
+    #[inline]
+    fn compact_key(&self, key: &[u8]) -> Result<i64, Error> {
+        let n = decode_signed(key)?;
+        let ty = self.columns[self.primary_slot()].column_type.sql_type.base_type();
+        ty.accepts_signed(n).then_some(n).ok_or(Error::InvalidRow)
+    }
+
     pub(crate) fn restore_primary(
         &self, mut key: &[u8], values: &mut [ScalarValue],
     ) -> Result<(), Error> {
         if self.compact_primary {
-            let slot = self.primary_slot();
-            let value = ScalarValue::bigint(decode_signed(key)?);
-            value.validate_type(self.columns[slot].column_type.sql_type.base_type())
-                .map_err(|_| Error::InvalidRow)?;
-            values[slot] = value;
+            values[self.primary_slot()] = ScalarValue::bigint(self.compact_key(key)?);
             return Ok(());
         }
         for &slot in self.primary_slots() {
@@ -479,17 +482,30 @@ impl RowCodec {
         let mut encoded =
             Encoder::with_capacity(32 + assigned.map_or(values.len(), <[u64]>::len) * 16);
         let mut size = storage_row::IMAGE_HEADER_BYTES + storage_row::field_size(Some(&[0; 4]));
-        for (slot, value) in values.iter().enumerate() {
+        for (slot, (value, column)) in values.iter().zip(self.layout.columns()).enumerate() {
             // Old images never carry virtual fields, even for NOT NULL.
             if self.is_virtual(slot) {
                 continue;
             }
-            let column = self.layout.column(slot).ok_or(Error::InvalidRow)?;
+            // NULL has the same header for every storage type. An omitted
+            // delta field still counts toward the size of the full image.
+            if value.is_null() {
+                let metadata = &self.columns[slot];
+                if !column.nullable || (enforce && !metadata.column_type.nullable) {
+                    return Err(Error::NotNull { slot });
+                }
+                size += storage_row::field_size(None);
+                if size > storage_row::MAX_ROW_BYTES { return Err(Error::RowTooLarge); }
+                if assigned.is_none_or(|ids| ids.contains(&metadata.id)) {
+                    let id = u32::try_from(metadata.id).map_err(|_| Error::InvalidRow)?;
+                    encoded.push(id, None).ok_or(Error::InvalidRow)?;
+                }
+                continue;
+            }
             let integer;
             let float;
             let sql_type = column.sql_type.base_type();
             if self.primary_slots.contains(&slot) && !self.compact_primary {
-                if value.is_null() { return Err(Error::NotNull { slot }); }
                 let format = self.column_format(slot, KeyOrder::default())?;
                 if format.compact_image() {
                     value.validate_type(sql_type).map_err(|_| Error::InvalidRow)?;
@@ -506,52 +522,57 @@ impl RowCodec {
                 }
             }
             let decimal;
-            let bytes: Option<&[u8]> = match (
-                storage_type_for(sql_type).ok_or(Error::Unsupported)?,
-                value.view(sql_type).map_err(|_| Error::InvalidRow)?,
-            ) {
-                (_, ScalarValueView::Null(_)) if column.nullable && (!enforce || self.columns[slot].column_type.nullable) => None,
-                (_, ScalarValueView::Null(_)) => return Err(Error::NotNull { slot }),
-                (StorageType::F64, ScalarValueView::Float32 { value, .. }) => {
-                    float = f64::from(value).to_le_bytes();
-                    Some(&float)
-                }
-                (StorageType::F64, ScalarValueView::Float64 { value, .. }) => {
-                    float = value.to_le_bytes();
-                    Some(&float)
-                }
-                (StorageType::I64, ScalarValueView::NamedEnum { member, .. }) => {
-                    integer = i64::from(member).to_le_bytes();
-                    Some(&integer)
-                }
-                (StorageType::I64, ScalarValueView::Signed { value, .. })
-                    if let Some(width) = sql_type
-                        .integer_width()
-                        .filter(|id| id.is_signed_integer()) =>
-                {
-                    let shift = 64 - u32::from(width.bits());
-                    if (value << shift) >> shift != value {
-                        return Err(Error::NumericOverflow);
+            let json;
+            let bytes: Option<&[u8]> = if matches!(sql_type.oid(), sql_types::Oid::JSONB | sql_types::Oid::JSONPATH)
+            {
+                json = value.json_storage(sql_type.oid()).map_err(|_| Error::InvalidRow)?;
+                Some(json.as_ref())
+            } else {
+                match (
+                    storage_type_for(sql_type).ok_or(Error::Unsupported)?,
+                    value.view(sql_type).map_err(|_| Error::InvalidRow)?,
+                ) {
+                    (StorageType::F64, ScalarValueView::Float32 { value, .. }) => {
+                        float = f64::from(value).to_le_bytes();
+                        Some(&float)
                     }
-                    integer = value.to_le_bytes();
-                    Some(&integer)
-                }
-                (StorageType::Bytes, ScalarValueView::Decimal { value, .. }) => {
-                    decimal = value.to_sql_text();
-                    Some(decimal.as_bytes())
-                }
-                (StorageType::Bytes, ScalarValueView::Text { bytes, .. }) => {
-                    Some(stored_text(sql_type, bytes)?)
-                }
-                (StorageType::Bytes, ScalarValueView::Binary { bytes: value, .. }) => {
-                    // A PostgreSQL bytea declaration has no column width.
-                    // The physical row builder enforces the overall limit.
-                    if sql_type.max_bytes().is_some_and(|limit| value.len() > limit as usize) {
-                        return Err(Error::InvalidRow);
+                    (StorageType::F64, ScalarValueView::Float64 { value, .. }) => {
+                        float = value.to_le_bytes();
+                        Some(&float)
                     }
-                    Some(value)
+                    (StorageType::I64, ScalarValueView::NamedEnum { member, .. }) => {
+                        integer = i64::from(member).to_le_bytes();
+                        Some(&integer)
+                    }
+                    (StorageType::I64, ScalarValueView::Signed { value, .. })
+                        if let Some(width) = sql_type
+                            .integer_width()
+                            .filter(|id| id.is_signed_integer()) =>
+                    {
+                        let shift = 64 - u32::from(width.bits());
+                        if (value << shift) >> shift != value {
+                            return Err(Error::NumericOverflow);
+                        }
+                        integer = value.to_le_bytes();
+                        Some(&integer)
+                    }
+                    (StorageType::Bytes, ScalarValueView::Decimal { value, .. }) => {
+                        decimal = value.to_sql_text();
+                        Some(decimal.as_bytes())
+                    }
+                    (StorageType::Bytes, ScalarValueView::Text { bytes, .. }) => {
+                        Some(stored_text(sql_type, bytes)?)
+                    }
+                    (StorageType::Bytes, ScalarValueView::Binary { bytes: value, .. }) => {
+                        // A PostgreSQL bytea declaration has no column width.
+                        // The physical row builder enforces the overall limit.
+                        if sql_type.max_bytes().is_some_and(|limit| value.len() > limit as usize) {
+                            return Err(Error::InvalidRow);
+                        }
+                        Some(value)
+                    }
+                    _ => return Err(Error::InvalidRow),
                 }
-                _ => return Err(Error::InvalidRow),
             };
             // The ordered primary key already travels with every mutation.
             if self.key_only(slot) {
@@ -578,24 +599,100 @@ impl RowCodec {
         row: &[u8],
         selected: Option<&[u32]>,
     ) -> Result<Row, Error> {
-        self.decode_with_writer(key, row, selected).map(|(row, _)| row)
+        self.decode_with_writer(key, RowView::Borrowed(row), selected).map(|(row, _)| row)
     }
 
-    pub fn decode_with_writer(
+    pub fn decode_with_writer<'a>(
         &self,
         key: &[u8],
-        row: &[u8],
+        row: impl Into<RowInput<'a>>,
         selected: Option<&[u32]>,
     ) -> Result<(Row, Option<u32>), Error> {
         let mut values = vec![ScalarValue::NULL; self.layout.len()];
-        self.restore_primary(key, &mut values)?;
-        let writer = self.decode_fields(row, selected, &mut values)?;
+        let writer = self.decode_into(key, row.into(), selected, &mut values)?;
         Ok((Row::from_values(values), writer))
     }
 
-    pub(crate) fn decode_fields(&self, row: &[u8], selected: Option<&[u32]>, values: &mut [ScalarValue])
+    /// Overwrite the primary key and every selected live column, including
+    /// SQL NULLs and missing defaults. Unselected slots are left untouched.
+    pub fn decode_into(
+        &self, key: &[u8], row: RowInput<'_>, selected: Option<&[u32]>, values: &mut [ScalarValue],
+    ) -> Result<Option<u32>, Error> {
+        if values.len() != self.layout.len() {
+            return Err(Error::InvalidRow);
+        }
+        self.restore_primary(key, values)?;
+        self.decode_fields(row, selected, values)
+    }
+
+    /// Bind a document and its optional path once per batch. Reject the
+    /// shortcut if normal decoding has more work, including key suffixes.
+    pub fn json_projection(
+        &self, selected: Option<&[u32]>, slots: values::JsonFields<usize>,
+    ) -> Option<values::JsonFields<u32>> {
+        if !self.compact_primary { return None; }
+        let id = |slot: usize, oid| {
+            let column = self.columns.get(slot)?;
+            if self.toast.applies(slot) || column.column_type.sql_type.base_type().oid() != oid {
+                return None;
+            }
+            u32::try_from(column.id).ok()
+        };
+        let document = id(slots.document, sql_types::Oid::JSONB)?;
+        let path = match slots.path {
+            Some(slot) => Some(id(slot, sql_types::Oid::JSONPATH)?),
+            None => None,
+        };
+        // Generation is a trailer, not a projected user column.
+        let ids = selected?;
+        let ids = ids.strip_suffix(&[Layout::GENERATION]).unwrap_or(ids);
+        match path {
+            Some(p) if ids == [document.min(p), document.max(p)] => {}
+            None if ids == [document] => {}
+            _ => return None,
+        }
+        Some(values::JsonFields { document, path })
+    }
+
+    /// Validate keys, schema history, defaults and binary headers before
+    /// lending the fields. SQL nulls use the ordinary nullable decoder.
+    pub fn borrowed_json<'a>(
+        &'a self, key: &[u8], row: RowInput<'a>, selected: Option<&[u32]>,
+        fields: values::JsonFields<u32>,
+    ) -> Result<Option<values::JsonFields<&'a [u8]>>, Error> {
+        if !self.compact_primary { return Ok(None); }
+        // The projection excludes the primary key. Validate its width and
+        // range without creating a SQL row solely to hold the key.
+        self.compact_key(key)?;
+        let mut document = None;
+        let mut path = None;
+        self.physical.visit_with_writer(row, selected, |id, bytes| {
+            if id == fields.document {
+                document = bytes;
+            } else if Some(id) == fields.path {
+                path = bytes;
+            } else {
+                return None;
+            }
+            Some(())
+        }).ok_or(Error::InvalidRow)?;
+        let Some(document) = document else { return Ok(None) };
+        json::postgres::jsonb::Node::root(document).map_err(|_| Error::InvalidRow)?;
+        if let Some(path) = path {
+            json::postgres::jsonpath::program::Program::read(path).map_err(|_| Error::InvalidRow)?;
+        } else if fields.path.is_some() {
+            return Ok(None);
+        }
+        Ok(Some(values::JsonFields { document, path }))
+    }
+
+    pub(crate) fn decode_fields(&self, row: RowInput<'_>, selected: Option<&[u32]>, values: &mut [ScalarValue])
         -> Result<Option<u32>, Error>
     {
+        let owner = match row {
+            RowInput::Image(RowView::Shared(owner) | RowView::Unprojected(owner)) => Some(owner),
+            RowInput::Image(RowView::Borrowed(_)) | RowInput::Columns { .. } => None,
+        };
         self.visit_values(row, selected, |slot, column, bytes| {
             if !self.compact_primary && self.primary_slots.contains(&slot)
                 && KeyFormat::new(&column.sql_type, KeyOrder::default()).compact_image() {
@@ -608,7 +705,7 @@ impl RowCodec {
                 // GRANT/REVOKE construct a one-dimensional ACL, even with no entries.
                 None if self.catalog_acls && column.sql_type.oid() == sql_types::Oid::ACLITEM_ARRAY
                     && bytes == Some(b"{}") => ScalarValue::empty_vector(),
-                None => decode_value(bytes, column)?,
+                None => decode_value(bytes, column, owner)?,
             };
             Some(())
         })
@@ -616,17 +713,23 @@ impl RowCodec {
 
     fn visit_values(
         &self,
-        row: &[u8],
+        row: RowInput<'_>,
         selected: Option<&[u32]>,
         mut write: impl FnMut(usize, &ColumnDesc, Option<&[u8]>) -> Option<()>,
     ) -> Result<Option<u32>, Error> {
         let mut slot = 0;
         let emit = |id: u32, bytes: Option<&[u8]>| {
-            while self.columns.get(slot)?.id < u64::from(id) {
-                slot += 1;
-            }
-            if self.columns.get(slot)?.id != u64::from(id) {
-                return None;
+            let id = u64::from(id);
+            let remaining = &self.columns[slot..];
+            let first = remaining.first()?.id;
+            if first != id {
+                // Physical IDs are usually consecutive. Dropped columns can leave gaps.
+                let offset = usize::try_from(id.checked_sub(first)?).ok()?;
+                slot += if remaining.get(offset).is_some_and(|c| c.id == id) {
+                    offset
+                } else {
+                    remaining.binary_search_by_key(&id, |c| c.id).ok()?
+                };
             }
             write(slot, self.layout.column(slot)?, bytes)?;
             slot += 1;
@@ -691,6 +794,12 @@ impl RowCodec {
                     sql_type if sql_type.is_f32() => f64::from(f32::from_le_bytes(
                         raw.as_slice().try_into().map_err(|_| Error::InvalidRow)?
                     )).to_le_bytes().to_vec(),
+                    // Catalog defaults are text. Missing fields must have
+                    // the same physical encoding as newly written rows.
+                    ty if matches!(ty.oid(), sql_types::Oid::JSONB | sql_types::Oid::JSONPATH) => {
+                        decode_default(ty, raw)?.json_storage(ty.oid())
+                            .map_err(|_| Error::InvalidRow)?.into_owned()
+                    }
                     sql_type if sql_type.text_collation().is_some() => {
                         stored_text(sql_type, raw)?.to_vec()
                     }
@@ -777,8 +886,17 @@ fn storage_type_for(declaration: &SqlType) -> Option<StorageType> {
     }
 }
 
-fn decode_value(bytes: Option<&[u8]>, column: &ColumnDesc) -> Option<ScalarValue> {
+fn decode_value(
+    bytes: Option<&[u8]>, column: &ColumnDesc, owner: Option<&std::sync::Arc<[u8]>>,
+) -> Option<ScalarValue> {
     let declaration = column.sql_type.base_type();
+    if matches!(declaration.oid(), sql_types::Oid::JSONB | sql_types::Oid::JSONPATH) {
+        return match (bytes, owner) {
+            (None, _) => column.nullable.then_some(ScalarValue::NULL),
+            (Some(raw), Some(row)) => ScalarValue::from_json_field(declaration.oid(), raw, row).ok(),
+            (Some(raw), None) => ScalarValue::copy_json_storage(declaration.oid(), raw).ok(),
+        };
+    }
     match (bytes, storage_type_for(declaration)?) {
         (None, _) if column.nullable => Some(ScalarValue::NULL),
         (Some(bytes), StorageType::I64) => {

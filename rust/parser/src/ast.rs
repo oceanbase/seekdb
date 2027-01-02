@@ -17,11 +17,9 @@ use crate::Node;
 mod diagnostic;
 mod expression;
 mod node_kind;
-mod parameters;
 mod statement;
 
 pub use diagnostic::*;
 pub use expression::*;
 pub use node_kind::*;
-pub use parameters::*;
 pub use statement::*;

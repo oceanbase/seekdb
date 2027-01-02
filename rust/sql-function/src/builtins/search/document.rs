@@ -15,7 +15,7 @@
 //! Read original JSON tokens in document order, retaining duplicate names
 //! and number spellings. JSONB is already in canonical order at this point.
 use super::{failure, Diagnostic, Error, SqlState};
-use json::postgres::{array_elements, object_entries, quoted, ObjectOutput};
+use json::postgres::{array_elements, object_entries, quoted, unquote, ObjectOutput};
 
 #[derive(Clone, Copy)]
 pub(super) struct Flags(u8);
@@ -46,7 +46,7 @@ impl Flags {
         };
         let mut bits = 0;
         for token in values {
-            let name: String = serde_json::from_str(token)
+            let name = unquote(token)
                 .map_err(|_| invalid("flag array element is not a string".into()))?;
             bits |= match name.to_ascii_lowercase().as_str() {
                 "all" => 15,
@@ -157,7 +157,7 @@ fn walk(
             }
         }
         Some(b'"') => {
-            let s: String = serde_json::from_str(raw).map_err(|_| Error::InvalidText)?;
+            let s = unquote(raw).map_err(|_| Error::InvalidText)?;
             scalar(Flags::STRINGS.0, &s, out)?;
         }
         Some(b'n') => scalar(0, raw, out)?,

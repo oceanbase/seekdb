@@ -1,0 +1,34 @@
+--disable_query_log
+CREATE TABLE q_parent(a int);
+CREATE TABLE q_child() INHERITS(q_parent);
+--error 42804
+SELECT JSON_QUERY('"a"', '$.a' RETURNING q_parent DEFAULT (SELECT '(1)')::q_child::q_parent ON ERROR);
+SELECT ((SELECT '(7)')::q_child::q_parent).a AS a;
+SELECT pg_typeof((SELECT '(7)')::q_child::q_parent);
+SELECT to_jsonb((SELECT '(7)')::q_child::q_parent);
+SELECT to_jsonb((SELECT NULL::text)::q_child::q_parent) IS NULL;
+SELECT to_jsonb((SELECT '()')::q_child::q_parent);
+SELECT to_jsonb(ROW(5)::q_child::q_parent);
+SELECT JSON_QUERY('{}', '$.a' RETURNING q_parent DEFAULT '(8)'::q_child::q_parent ON EMPTY);
+CREATE TABLE q_other(a int);
+--error 42846
+SELECT (SELECT '(7)')::q_other::q_parent;
+DROP TABLE q_child,q_parent,q_other;
+CREATE TABLE ja (a int);
+CREATE TABLE jb (b text);
+CREATE TABLE jc (c int) INHERITS(ja,jb);
+CREATE TABLE jd (d int) INHERITS(jc);
+SELECT ((SELECT '(1,hello,3)')::jc::jb).b AS b;
+SELECT ((SELECT '(1,hello,3,4)')::jd::jb).b AS b;
+SELECT to_jsonb((SELECT '(1,hello,3,4)')::jd::jc) AS obj;
+SELECT to_jsonb((SELECT NULL::text)::jc::jb) IS NULL AS n;
+SELECT to_jsonb((SELECT '(1,,3)')::jc::jb) AS obj;
+SELECT ((SELECT '(1,"a,b",3)')::jc::jb).b AS b;
+SELECT ((SELECT '(1,hello,3)')::jc::ja).a AS a;
+PREPARE pr(text) AS SELECT ($1::jc::jb).b AS b;
+EXECUTE pr('(1,a,3)');
+EXECUTE pr('(2,b,3)');
+DEALLOCATE pr;
+--error 42804
+SELECT JSON_QUERY('{}', '$.a' RETURNING jb DEFAULT (SELECT '(1,hello,3)')::jc::jb ON EMPTY);
+DROP TABLE jd,jc,jb,ja;

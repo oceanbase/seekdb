@@ -23,10 +23,6 @@ impl TabletStore {
         Ok(self.tables.scrub()?)
     }
 
-    pub fn reclaim_space(&self) -> Result<bool, Error> {
-        Ok(self.tables.reclaim()?)
-    }
-
     pub(crate) fn maintain_space(
         &self,
         after: &mut Option<TabletId>,

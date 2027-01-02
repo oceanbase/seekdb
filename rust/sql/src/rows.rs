@@ -25,6 +25,7 @@ use sql_types::postgres::acl::Privileges;
 
 mod exclusion;
 mod partition;
+mod postings;
 mod scan;
 mod single_copy;
 mod tuple;

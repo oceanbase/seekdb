@@ -73,6 +73,11 @@ pub(crate) fn session(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
             if object && !call.arguments().len().is_multiple_of(2) {
                 return call.context().services.call(function, call.arguments());
             }
+            if binary {
+                if let Some(result) = scalar_jsonb(call, object)? {
+                    return Ok(result);
+                }
+            }
             let mut values = Vec::with_capacity(call.arguments().len());
             for (i, value) in call.arguments().iter().enumerate() {
                 if value.is_null() {
@@ -328,4 +333,38 @@ pub(crate) fn array(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
         }
         _ => Err(Error::TypeMismatch),
     }
+}
+
+// Keep conversion and error order for polymorphic inputs and null keys.
+// No session conversion has run if an argument needs the general path.
+fn scalar_jsonb(call: &FunctionCall<'_>, object: bool) -> Result<Option<ScalarValue>, Error> {
+    use super::extended::stored_text;
+    use json::postgres::jsonb::{Scalar, ScalarBuilder};
+
+    let mut builder = ScalarBuilder::default();
+    let mut key = None;
+    for (i, arg) in call.arguments().iter().enumerate() {
+        let ty = call.argument_type(i)?.base_type().oid();
+        if object && i.is_multiple_of(2) {
+            if arg.is_null() || !matches!(ty, Oid::TEXT | Oid::VARCHAR | Oid::UNKNOWN) {
+                return Ok(None);
+            }
+            key = Some(stored_text(arg)?);
+            continue;
+        }
+        let value = if arg.is_null() {
+            Scalar::Null
+        } else {
+            match ty {
+                Oid::BOOL => Scalar::Boolean(arg.as_i64()? == Some(1)),
+                Oid::INT2 | Oid::INT4 | Oid::INT8 =>
+                    Scalar::Integer(arg.as_i64()?.ok_or(Error::TypeMismatch)?),
+                Oid::TEXT | Oid::VARCHAR | Oid::UNKNOWN => Scalar::Text(stored_text(arg)?),
+                _ => return Ok(None),
+            }
+        };
+        builder.push(key.take(), value).map_err(|e| super::cast::json_error("", e))?;
+    }
+    let bytes = builder.finish(object).map_err(|e| super::cast::json_error("", e))?;
+    Ok(Some(ScalarValue::from_json_storage(Oid::JSONB, bytes)?))
 }

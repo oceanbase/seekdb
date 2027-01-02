@@ -10,3 +10,7 @@ max_stack_depth
 2MB
 max_stack_depth
 2MB
+raw_len	jsonb_len	child_len
+1025	3585	3578
+array_len
+203

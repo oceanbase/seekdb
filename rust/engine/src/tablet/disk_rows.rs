@@ -39,13 +39,17 @@ pub(crate) struct CommittedRows {
     streams: Vec<storage::sstable::Rows<StreamTable>>,
     reverse: bool,
     snapshot: bool,
+    leading_batch: Option<usize>,
 }
 
-#[derive(Clone, Copy)]
 pub(super) enum VersionSelection {
     All,
     Before(u64, u64),
-    Snapshot(super::ScanWindow),
+    Snapshot {
+        window: super::ScanWindow,
+        prefix: Option<storage::sstable::run::Prefix>,
+        candidates: Option<storage_row::KeyFilter>,
+    },
 }
 
 fn projection(include_values: bool, columns: Option<Arc<[u32]>>) -> storage::sstable::Projection {
@@ -97,6 +101,21 @@ impl TabletView {
         self.project_disk_rows(range, reverse, None, VersionSelection::All, true, None)
     }
 
+    fn whole_key_range(&self, range: &crate::kv::Range) -> crate::kv::Range {
+        let mut raw = range.clone();
+        if let Bound::Included(start) | Bound::Excluded(start) = &range.start {
+            if let Ok((key, _)) = super::decode_key(start) {
+                raw.start = Bound::Included(super::row_prefix(self.tablet, &key));
+            }
+        }
+        if let Bound::Included(end) | Bound::Excluded(end) = &range.end {
+            if let Ok((key, _)) = super::decode_key(end) {
+                raw.end = Bound::Excluded(super::row_end(self.tablet, &key));
+            }
+        }
+        raw
+    }
+
     fn project_disk_rows(
         &self,
         range: crate::kv::Range,
@@ -107,33 +126,32 @@ impl TabletView {
         columns: Option<Arc<[u32]>>,
     ) -> Rows {
         let projection = projection(include_values, columns);
+        let (prefix, candidates) = match &versions {
+            VersionSelection::Snapshot { prefix, candidates, .. } => (*prefix, candidates.as_ref()),
+            _ => (None, None),
+        };
+        let eligible = |table: &PinnedTable| prefix.is_none_or(|p| p.may_match(table));
         if self.tables.iter().any(|table| table.needs_sequence_merge()) {
-            let mut raw = range.clone();
-            if let Bound::Included(start) | Bound::Excluded(start) = &range.start {
-                if let Ok((key, _)) = super::decode_key(start) {
-                    raw.start = Bound::Included(super::row_prefix(self.tablet, &key));
-                }
-            }
-            if let Bound::Included(end) | Bound::Excluded(end) = &range.end {
-                if let Ok((key, _)) = super::decode_key(end) {
-                    raw.end = Bound::Excluded(super::row_end(self.tablet, &key));
-                }
-            }
-            let before = match versions {
-                VersionSelection::Before(version, sequence) => Some((version, sequence)),
-                _ => None,
+            // Snapshot bounds already span whole logical keys. Never widen
+            // them when resolving versions directly in the snapshot window.
+            let raw = if matches!(versions, VersionSelection::Snapshot { .. }) {
+                range.clone()
+            } else {
+                self.whole_key_range(&range)
             };
-            return Rows::Mixed(MixedRows { streams: self.tables.iter().map(|table| {
-                let rows = storage::sstable::VersionRows::new(table.clone(), raw.clone(), reverse, projection.clone());
+            return Rows::Mixed(MixedRows { streams: self.tables.iter().filter(|table| eligible(table)).map(|table| {
+                let rows = storage::sstable::VersionRows::new(table.clone(), raw.clone(), reverse, projection.clone())
+                    .with_candidates(candidates.cloned());
                 (table.clone(), rows.peekable())
             }).collect(),
-                range, reverse, lease: lease.cloned(), before, buffered: Vec::new().into_iter() });
+                range, reverse, lease: lease.cloned(), selection: versions, buffered: Vec::new().into_iter() });
         }
         Rows::Committed(CommittedRows {
             streams: self
                 .tables
                 .iter()
                 .enumerate()
+                .filter(|(_, table)| eligible(table))
                 .map(|(index, table)| {
                     use storage::sstable::Rows;
                     let table = match lease {
@@ -141,15 +159,16 @@ impl TabletView {
                         None => StreamTable::Independent(table.clone()),
                     };
                     match versions {
-                        VersionSelection::Snapshot(window) => Rows::for_snapshot(
+                        VersionSelection::Snapshot { window, .. } => Rows::for_snapshot(
                             table, range.clone(), reverse, projection.clone(), window.after, window.through,
-                        ),
+                        ).with_candidates(candidates.cloned()),
                         _ => Rows::new(table, range.clone(), reverse, projection.clone()),
                     }
                 })
                 .collect(),
             reverse,
-            snapshot: matches!(versions, VersionSelection::Snapshot(_)),
+            snapshot: matches!(versions, VersionSelection::Snapshot { .. }),
+            leading_batch: None,
         })
     }
 }
@@ -190,20 +209,37 @@ impl CommittedRows {
 
     #[inline]
     pub(super) fn next_batch(&mut self) -> Result<Option<(storage::sstable::RowBatch<'_>, u64)>, Error> {
+        let committed = |version| match version {
+            FrozenRowVersion::Committed { version } | FrozenRowVersion::Resolved { version, .. } => Ok(version),
+            _ => Err(Error::Corrupt),
+        };
+        // Other streams have not moved since we compared their heads.
+        // Refill invalidates the comparison, even on the same stream.
+        if let Some(index) = self.leading_batch {
+            if self.streams[index].has_buffered_rows() {
+                let batch = self.streams[index].batch().map_err(Error::sstable)?;
+                let version = committed(batch.head().ok_or(Error::Corrupt)?.1)?;
+                return Ok(Some((batch, version)));
+            }
+            self.leading_batch = None;
+        }
+        let precedes = |batch: &storage::sstable::RowBatch<'_>, key: &[u8]| {
+            let end = batch.end_key().unwrap();
+            if self.reverse { end > key } else { end < key }
+        };
+        let mut leading_batch = None;
         let mut selected: Option<(storage::sstable::RowBatch<'_>, u64)> = None;
-        for stream in &mut self.streams {
+        for (index, stream) in self.streams.iter_mut().enumerate() {
             let mut batch = stream.batch().map_err(Error::sstable)?;
             let Some((key, version)) = batch.head() else { continue };
-            let version = match version {
-                FrozenRowVersion::Committed { version } | FrozenRowVersion::Resolved { version, .. } => version,
-                _ => return Err(Error::Corrupt),
-            };
+            let version = committed(version)?;
             if let Some((prior, previous)) = &mut selected {
                 let other = prior.head().unwrap().0;
                 let order = key.cmp(other);
                 if self.snapshot && order.is_eq() {
                     // Both versions passed the same snapshot window. Drop the
                     // older head before either stream fetches its overflow data.
+                    leading_batch = None;
                     if version <= *previous {
                         batch.discard();
                         continue;
@@ -213,12 +249,21 @@ impl CommittedRows {
                     let order = order.then_with(|| (*previous).cmp(&version));
                     let order = if self.reverse { order.reverse() } else { order };
                     if !order.is_lt() {
+                        if leading_batch.is_some() && !precedes(prior, key) {
+                            leading_batch = None;
+                        }
                         continue;
                     }
+                    // The previous winner is the closest of all earlier
+                    // heads. Equality must still resolve versions normally.
+                    leading_batch = precedes(&batch, other).then_some(index);
                 }
+            } else {
+                leading_batch = Some(index);
             }
             selected = Some((batch, version));
         }
+        self.leading_batch = leading_batch;
         Ok(selected)
     }
 }
@@ -244,7 +289,7 @@ pub(crate) struct MixedRows {
     reverse: bool,
     range: crate::kv::Range,
     lease: Option<Arc<ReadPin>>,
-    before: Option<(u64, u64)>,
+    selection: VersionSelection,
     buffered: std::vec::IntoIter<(u64, PhysicalRow)>,
 }
 
@@ -286,6 +331,7 @@ impl MixedRows {
             }
             let Some(key) = key.cloned() else { return Ok(None) };
             let mut versions = BTreeMap::new();
+            let mut winner: Option<(u64, PhysicalRow)> = None;
             let tablet = self.streams[0].0.tablet();
             for (table, stream) in &mut self.streams {
                 while stream.peek().is_some_and(|row| row.as_ref().is_ok_and(|row| row.key == key)) {
@@ -315,9 +361,19 @@ impl MixedRows {
                             (version, sequence)
                         }
                     };
-                    if self.before.is_some_and(|(base_version, base_sequence)|
-                        version > base_version || (version == base_version && sequence >= base_sequence)) {
-                        continue;
+                    match self.selection {
+                        // All statements for the same key are adjacent in each
+                        // input. Keep tombstones until the memory overlay is merged.
+                        VersionSelection::Snapshot { window, .. } => {
+                            if window.contains(version) && winner.as_ref().is_none_or(|(seq, old)|
+                                (version, sequence) > (old.version, *seq))
+                            {
+                                winner = Some((sequence, PhysicalRow { key: row.key, version, data: row.data }));
+                            }
+                            continue;
+                        }
+                        VersionSelection::Before(v, s) if (version, sequence) >= (v, s) => continue,
+                        _ => {}
                     }
                     let mut encoded = super::row_prefix(tablet, &key);
                     encoded.extend_from_slice(&(!version).to_be_bytes());
@@ -329,6 +385,10 @@ impl MixedRows {
                         versions.insert(version, (sequence, PhysicalRow { key: row.key, version, data: row.data }));
                     }
                 }
+            }
+            if matches!(self.selection, VersionSelection::Snapshot { .. }) {
+                if winner.is_some() { return Ok(winner); }
+                continue;
             }
             let mut rows: Vec<_> = versions.into_values().collect();
             if !self.reverse { rows.reverse(); }
@@ -342,13 +402,46 @@ impl super::TabletStore {
         &self,
         tablet: transaction::TabletId,
     ) -> Result<storage::sstable::RowWriter<'_>, Error> {
+        self.writer_with_limit(tablet, 4096)
+    }
+
+    /// Larger blocks amortize decompression during scans of narrow tables.
+    /// Retain smaller blocks on wide tables to limit point read amplification.
+    pub(super) fn layout_writer(
+        &self,
+        tablet: transaction::TabletId,
+        layout: Option<std::sync::Arc<storage_row::Layout>>,
+    ) -> Result<storage::sstable::RowWriter<'_>, Error> {
+        let Some(layout) = layout else { return self.row_writer(tablet) };
+        let writer = if layout.columns().len() <= 8 {
+            self.writer_with_limit(tablet, 16 * 1024)?
+        } else {
+            self.row_writer(tablet)?
+        };
+        writer.with_layout(Some(layout)).map_err(Error::sstable)
+    }
+
+    /// Pending rows keep their complete image across uncommitted schema
+    /// changes. Group wide images so a scan can amortize decompression.
+    pub(super) fn pending_writer(
+        &self,
+        tablet: transaction::TabletId,
+    ) -> Result<storage::sstable::RowWriter<'_>, Error> {
+        self.writer_with_limit(tablet, 32 * 1024)
+    }
+
+    fn writer_with_limit(
+        &self,
+        tablet: transaction::TabletId,
+        limit: usize,
+    ) -> Result<storage::sstable::RowWriter<'_>, Error> {
         let writer = storage::sstable::Writer::new_spanning(
             self.tables.data_file()?,
             tablet,
             storage::io::GrowthPolicy { max_bytes: i64::MAX as u64, next_bytes: self.layout.growth_bytes },
             storage::io::SpaceBudget::default(),
         ).map_err(Error::sstable)?;
-        Ok(storage::sstable::RowWriter::new(writer, 4096).map_err(Error::sstable)?.with_policy(self.layout.policy))
+        Ok(storage::sstable::RowWriter::new(writer, limit).map_err(Error::sstable)?.with_policy(self.layout.policy))
     }
 }
 

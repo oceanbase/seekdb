@@ -20,3 +20,9 @@ select '"\u1☃"'::json;
 select '{"x":[1,  2]}'::json #> '{x}' as raw, json_extract_path_text('{"x":[1,"\u4e00"]}', 'x','-1') as decoded;
 --error 22P05
 select json_extract_path_text('{"x":[1,"\u0000"]}', 'x','0');
+SELECT '{"a":1,"\u0061":2,"\ud83d\ude00":3}'::jsonb AS decoded_keys;
+SELECT '{"x":[{"a":1,"b":2}],"y":[],"x":{"k":true}}'::jsonb AS nested;
+--error 22P02
+SELECT '{"a":"\ud800","a":2}'::jsonb;
+--error 22003
+SELECT '{"a":1e200000,"a":2}'::jsonb;

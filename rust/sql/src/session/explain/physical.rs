@@ -1804,6 +1804,7 @@ impl<'a> Description<'a> {
                             } = &mut step.op
                             {
                                 if index.bitmap && index.condition_slot.is_some() {
+                                    index.heap_fetches = s.heap_fetches;
                                     index.recheck_removed =
                                         s.recheck_removed.map(|n| n as f64 / s.loops as f64);
                                     removed =

@@ -96,7 +96,7 @@ pub(super) struct JsonField<'a>(pub &'a str);
 
 impl ToSql for JsonField<'_> {
     fn to_sql(&self, ty: &Type, out: &mut BytesMut) -> Encoded {
-        if *ty == Type::JSONB {
+        if matches!(*ty, Type::JSONB | Type::JSONPATH) {
             out.put_u8(1);
         }
         out.put_slice(self.0.as_bytes());
@@ -104,7 +104,7 @@ impl ToSql for JsonField<'_> {
     }
 
     fn accepts(ty: &Type) -> bool {
-        matches!(*ty, Type::JSON | Type::JSONB)
+        matches!(*ty, Type::JSON | Type::JSONB | Type::JSONPATH)
     }
 
     to_sql_checked!();

@@ -249,11 +249,7 @@ impl Maintenance {
         for tablet in &eviction {
             if pool.as_ref().is_some_and(|p| p.flushing(*tablet)) { continue; }
             tablets
-                .resume_resident_eviction(
-                    engine,
-                    *tablet,
-                    Instant::now() + FLUSH_TIMEOUT,
-                )
+                .resume_resident_eviction(engine, *tablet, Some(Instant::now() + FLUSH_TIMEOUT))
                 .map_err(Error::Tablet)?;
         }
         let applied = engine.applied_wal_position(0).map_err(Error::transaction)?;

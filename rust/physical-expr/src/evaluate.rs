@@ -21,6 +21,7 @@ use super::{
     PreparedSubjectComparison, Warning,
 };
 use charset::{EncodingError, TextCollation};
+use crate::sql_json::JsonRows;
 use sql_function::{conversion, FunctionContext};
 use sql_types::{postgres::{routines::SessionFunction, Comparison, NoticeArgument}, IntegerWidth, Oid, SqlType};
 use std::{cmp::Ordering, sync::Arc};
@@ -95,7 +96,9 @@ impl PreparedComparison {
                         Truth::Unknown
                     });
                 }
-                let ordering = if let Some(fields) = left_type.record_fields() {
+                let ordering = if left_type.oid() == Oid::JSONB && right_type.oid() == Oid::JSONB {
+                    left.compare_jsonb(&right)?.cmp(&0)
+                } else if let Some(fields) = left_type.record_fields() {
                     record::anonymous_order(
                         left.as_bytes()?.ok_or(Error::TypeMismatch)?,
                         right.as_bytes()?.ok_or(Error::TypeMismatch)?,
@@ -519,25 +522,20 @@ impl PhysicalExpr {
         parameters: &[ScalarValue],
         context: EvalContext<'_>,
     ) -> Result<SetRows, Error> {
-        self.evaluate_set_reserved(parameters, context, &mut |_| true)
+        self.set_rows(context.outer.unwrap_or_default(), parameters, context, &mut |_| true)
     }
 
-    pub fn evaluate_set_reserved(
-        &self,
-        parameters: &[ScalarValue],
-        context: EvalContext<'_>,
-        reserve: &mut dyn FnMut(usize) -> bool,
-    ) -> Result<SetRows, Error> {
-        self.set_rows(context.outer.unwrap_or_default(), parameters, context, reserve)
-    }
-
-    pub fn evaluate_set_with_values(
+    pub fn open_set(
         &self,
         inputs: &[ScalarValue],
         parameters: &[ScalarValue],
         context: EvalContext<'_>,
-    ) -> Result<SetRows, Error> {
-        self.set_rows(inputs, parameters, context, &mut |_| true)
+        reserve: &mut dyn FnMut(usize) -> bool,
+    ) -> Result<SetCursor, Error> {
+        if let Some(rows) = self.stream_json_rows(inputs, parameters, context, reserve)? {
+            return Ok(SetCursor(Some(CursorRows::Json(Box::new(rows)))));
+        }
+        Ok(SetCursor::from_rows(self.set_rows(inputs, parameters, context, reserve)?))
     }
 
     fn set_rows(
@@ -547,6 +545,19 @@ impl PhysicalExpr {
         context: EvalContext<'_>,
         reserve: &mut dyn FnMut(usize) -> bool,
     ) -> Result<SetRows, Error> {
+        // Some column policies require checking all rows before exposing
+        // any result. Owned iterator callers also finish within this context.
+        if let Some(mut cursor) = self.open_json_table(parameters, context)? {
+            let mut rows = Vec::new();
+            cursor.visit_rows(std::num::NonZeroUsize::MAX, parameters, context, &mut |row| {
+                let bytes = size_of_val(row)
+                    + row.iter().map(ScalarValue::retained_payload_bytes).sum::<usize>();
+                if !reserve(bytes) { return Err(Error::SpillMemory); }
+                rows.push(row.to_vec());
+                Ok(())
+            })?;
+            return Ok(Box::new(rows.into_iter().map(Ok)));
+        }
         let fields: &[(String, sql_types::Oid)] = match self.kind() {
             PhysicalExprKind::SessionCall { fields, .. } => fields,
             _ => &[],
@@ -747,6 +758,8 @@ impl PhysicalExpr {
                         Error::Function(Box::new(report))
                     })
                 }),
+            PhysicalExprKind::SessionCall { function:SessionFunction::SqlJson(opt), arguments, .. } =>
+                crate::sql_json::scalar(*opt, arguments, self.result_type(), context, &child),
             PhysicalExprKind::SessionCall { function, arguments, .. } =>
                 evaluation.invoke(arguments, child, context, |values| {
                     if function.strict() && values.iter().any(ScalarValue::is_null) {
@@ -1286,3 +1299,108 @@ pub fn matches_filter(
 
 /// Rows are evaluated on demand; the next value can fail after startup.
 pub type SetRows = Box<dyn Iterator<Item = Result<Vec<ScalarValue>, Error>> + Send>;
+
+/// A set-valued expression can borrow statement services again on each
+/// pull. Exhaustion is permanent, including when a sibling keeps producing.
+pub struct SetCursor(Option<CursorRows>);
+
+enum CursorRows {
+    Rows(SetRows),
+    Json(Box<JsonRows>),
+}
+
+impl SetCursor {
+    pub fn from_rows(rows: SetRows) -> Self {
+        Self(Some(CursorRows::Rows(rows)))
+    }
+
+    pub fn needs_outer(&self) -> bool {
+        // JSON_TABLE column paths can still refer to outer bindings.
+        matches!(&self.0, Some(CursorRows::Json(rows)) if matches!(rows.as_ref(), JsonRows::Table(_)))
+    }
+
+    pub fn next_row(
+        &mut self,
+        parameters: &[ScalarValue],
+        context: EvalContext<'_>,
+    ) -> Result<Option<Vec<ScalarValue>>, Error> {
+        let mut row = Vec::new();
+        Ok(self.append_next(&mut row, parameters, context)?.then_some(row))
+    }
+
+    /// Only a JSONB result slot can discard the path value without
+    /// performing further type checks or conversions.
+    pub fn count_path_batch(
+        &mut self,
+        limit: std::num::NonZeroUsize,
+        context: EvalContext<'_>,
+    ) -> Result<Option<usize>, Error> {
+        let Some(CursorRows::Json(cursor)) = &mut self.0 else { return Ok(None) };
+        let JsonRows::Query(rows) = cursor.as_mut() else { return Ok(None) };
+        Ok(Some(rows.count_batch(limit, context.functions)?))
+    }
+
+    /// Visit a streaming table directly. Other cursors remain untouched so
+    /// the caller can use the normal owned or zipped row interface.
+    pub fn visit_table_batch(
+        &mut self,
+        limit: std::num::NonZeroUsize,
+        parameters: &[ScalarValue],
+        context: EvalContext<'_>,
+        mut visit: impl FnMut(&[ScalarValue]) -> Result<(), Error>,
+    ) -> Result<bool, Error> {
+        let Some(CursorRows::Json(cursor)) = &mut self.0 else { return Ok(false) };
+        let JsonRows::Table(rows) = cursor.as_mut() else { return Ok(false) };
+        if rows.visit_rows(limit, parameters, context, &mut visit)? {
+            self.0 = None;
+        }
+        Ok(true)
+    }
+
+    /// Append exactly one member row. An exhausted set appends nothing,
+    /// which is distinct from a row containing a single NULL.
+    pub fn append_next(
+        &mut self,
+        output: &mut Vec<ScalarValue>,
+        parameters: &[ScalarValue],
+        context: EvalContext<'_>,
+    ) -> Result<bool, Error> {
+        let row = match &mut self.0 {
+            Some(CursorRows::Rows(rows)) => rows.next().transpose()?,
+            Some(CursorRows::Json(rows)) => match rows.as_mut() {
+                JsonRows::Table(rows) => {
+                    let exhausted = rows.visit_rows(std::num::NonZeroUsize::MIN, parameters, context, &mut |row| {
+                        output.extend_from_slice(row);
+                        Ok(())
+                    })?;
+                    if !exhausted {
+                        return Ok(true);
+                    }
+                    None
+                }
+                JsonRows::Query(rows) => {
+                    if let Some(value) = rows.next_value(context.functions)? {
+                        if output.capacity() == 0 {
+                            *output = vec![value];
+                        } else {
+                            output.push(value);
+                        }
+                        return Ok(true);
+                    }
+                    None
+                }
+            },
+            None => return Ok(false),
+        };
+        let Some(row) = row else {
+            self.0 = None;
+            return Ok(false);
+        };
+        if output.capacity() == 0 {
+            *output = row;
+        } else {
+            output.extend(row);
+        }
+        Ok(true)
+    }
+}

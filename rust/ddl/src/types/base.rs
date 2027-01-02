@@ -27,7 +27,28 @@ pub(super) fn create(
     match options {
         [] => ddl.execute(|catalog| Ok(catalog.create_shell(name)?)),
         [first, ..] if first.storage_parameter().is_some() => Err(sql_error::unsupported()),
-        [input, output, storage] | [input, output, storage, _] => {
+        [input, output, storage, attributes @ ..] => {
+            let mut collatable = false;
+            let mut category = b'U';
+            for attribute in attributes {
+                match attribute.storage_parameter() {
+                    Some((b"collatable", Some(b"true"))) => collatable = true,
+                    Some((b"collatable", Some(b"false"))) => collatable = false,
+                    Some((b"category", Some(raw))) => {
+                        // PostgreSQL stores only the first printable ASCII byte.
+                        let Some(&first @ b' '..=b'~') = raw.first() else {
+                            let value = std::str::from_utf8(raw)?;
+                            return Err(sql_error::Diagnostic::error(
+                                sql_error::SqlState::INVALID_PARAMETER_VALUE,
+                                format!(r#"invalid type category "{value}": must be simple ASCII"#),
+                            )
+                            .into());
+                        };
+                        category = first;
+                    }
+                    _ => return Err(sql_error::unsupported()),
+                }
+            }
             let id = resolver
                 .type_oid(Some(name.schema), name.table)?
                 .ok_or_else(sql_error::unsupported)?;
@@ -45,7 +66,9 @@ pub(super) fn create(
             let input = function(input, Oid::CSTRING)?;
             let output = function(output, id)?;
             let storage = binding::declaration::signature_type(resolver, storage)?.oid();
-            ddl.execute(|catalog| Ok(catalog.complete_base_type(id, input, output, storage, options.len() == 4)?))
+            ddl.execute(|catalog| {
+                Ok(catalog.complete_base_type(id, input, output, storage, collatable, category)?)
+            })
         }
         _ => Err(sql_error::syntax()),
     }

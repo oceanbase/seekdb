@@ -214,7 +214,7 @@ pub(super) enum OperatorState<E> {
     Join(Box<Self>, Box<Join<E>>),
     One(bool),
     Values(usize, physical_expr::ExpressionWorkspace),
-    Function(Option<(physical_expr::SetRows, Reservation)>),
+    Function(Option<(FunctionRows, Reservation)>),
     Scan(source::Source<E>),
     Append {
         branches: Vec<Box<Self>>,
@@ -308,6 +308,7 @@ impl<
             N::Projection { input, expressions } => {
                 Self::Project(child(input, ctx)?, expressions.workspace())
             }
+            N::Filter { .. } if posting::Source::bind(node).is_some() => return Ok(None),
             N::Filter { input, .. } => {
                 ctx.control = ctx.control.with_sort_bound(None);
                 let filter =
@@ -985,13 +986,13 @@ impl<
             ) => {
                 if source.is_none() {
                     let mut charge = memory.reserve();
-                    let rows = function_rows(functions, *ordinality, params, eval, &mut charge)?;
+                    let rows = FunctionRows::open(functions, *ordinality, params, eval, &mut charge)?;
                     *source = Some((rows, charge));
                 }
-                let (rows, _) = source.as_mut().unwrap();
+                let (rows, _charge) = source.as_mut().unwrap();
                 Scan(|| {
                     check()?;
-                    Ok(rows.next().transpose()?)
+                    Ok(rows.next_row(params, eval)?)
                 })
                 .next_batch(max)
             }

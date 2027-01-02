@@ -155,9 +155,11 @@ impl ResidentImage {
         let mut same_layout = true;
         let mut replaced_bytes = 0;
         let mut materialized_bytes = 8;
+        let mut field_count = 0;
         let mut changes = Vec::new();
         visit_update(before, delta, |field| {
             materialized_bytes += field.len();
+            field_count += 1;
             let id = u32::from_be_bytes(field[..4].try_into().unwrap());
             let Some((base_id, old)) = fields.next_encoded_field().flatten() else {
                 same_layout = false;
@@ -196,7 +198,7 @@ impl ResidentImage {
         Self::Patch(Box::new(Patch {
             base,
             changes,
-            materialized_bytes,
+            materialized_bytes: storage_row::image_size(materialized_bytes, field_count),
         }))
     }
 
@@ -241,15 +243,7 @@ impl ResidentImage {
     }
 
     pub(crate) fn copy_value(&self) -> Option<Vec<u8>> {
-        self.copy_projected_value(&[])
-    }
-
-    pub(crate) fn copy_projected_value(&self, projection: &[u32]) -> Option<Vec<u8>> {
-        if let Some(value) = self.flat_value() {
-            Some(value.to_vec())
-        } else {
-            self.patched_value(projection)
-        }
+        self.flat_value().map(|v| v.to_vec()).or_else(|| self.patched_value(&[]))
     }
 
     pub(super) fn export(&self) -> RowData<Arc<[u8]>> {

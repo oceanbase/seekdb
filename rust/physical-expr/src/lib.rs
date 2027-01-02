@@ -22,6 +22,7 @@ mod control;
 mod diagnostic;
 mod error;
 mod evaluate;
+mod sql_json;
 mod expression;
 mod filter_constants;
 mod json_subscript;
@@ -38,7 +39,8 @@ pub use context::{with_standalone_context, EvalContext, Warning};
 pub use control::ExecControl;
 pub use diagnostic::interruption_diagnostic;
 pub use error::Error;
-pub use evaluate::{matches_filter, SetRows};
+pub use sql_json::{JsonInteger, RootProjection};
+pub use evaluate::{matches_filter, SetCursor, SetRows};
 pub use expression::{
     CaseSelector, ExpressionGroup, FunctionAssertion, FunctionNotice, InputSlot, IntegerMembership,
     PhysicalExpr, PhysicalExprKind, PreparedComparison, PreparedSubjectComparison, SubjectCast,

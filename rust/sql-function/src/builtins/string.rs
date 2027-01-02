@@ -242,15 +242,19 @@ fn trim_text(call: &FunctionCall<'_>, left: bool, right: bool) -> Result<ScalarV
         2 => call.text(1)?,
         _ => return Err(FunctionError::InvalidProgram),
     };
+    call.text_result(trim(&input, &set, left, right))
+}
+
+pub(super) fn trim<'a>(input: &'a str, set: &str, left: bool, right: bool) -> &'a str {
     let remove = |ch: char| set.contains(ch);
-    let mut result = input.as_ref();
+    let mut result = input;
     if left {
         result = result.trim_start_matches(remove);
     }
     if right {
         result = result.trim_end_matches(remove);
     }
-    call.text_result(result)
+    result
 }
 
 pub(crate) fn btrim_text(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
@@ -307,6 +311,10 @@ pub(crate) fn initcap(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionEr
         }
         return call.text_result(&out);
     }
+    call.text_result(&initcap_c(&text))
+}
+
+pub(super) fn initcap_c(text: &str) -> String {
     // The default database uses C character classification. Non-ASCII
     // bytes do not start or continue a word in that locale.
     let mut inside = false;
@@ -319,7 +327,7 @@ pub(crate) fn initcap(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionEr
         });
         inside = ch.is_ascii_alphanumeric();
     }
-    call.text_result(&out)
+    out
 }
 
 pub(crate) fn translate(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
@@ -454,4 +462,19 @@ fn text_edge(call: &FunctionCall<'_>, right: bool) -> Result<ScalarValue, Functi
         input.char_indices().rev().nth(count - 1).map_or(0, |(i, _)| i)
     };
     call.text_result(if right { &input[offset..] } else { &input[..offset] })
+}
+
+/// The caller validates the field number and selects the SQL diagnostic.
+pub fn split_field<'a>(input: &'a str, delimiter: &str, field: i64) -> &'a str {
+    if delimiter.is_empty() {
+        return if field.unsigned_abs() == 1 { input } else { "" };
+    }
+    // Scan from the left even for negative indexes to preserve overlapping matches.
+    let mut parts = input.split(delimiter);
+    let index = if field < 0 { parts.clone().count() as i64 + field } else { field - 1 };
+    usize::try_from(index).ok().and_then(|i| parts.nth(i)).unwrap_or("")
+}
+
+pub fn replace_text(input: &str, from: &str, to: &str) -> String {
+    if from.is_empty() { input.to_owned() } else { input.replace(from, to) }
 }

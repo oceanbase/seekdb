@@ -213,6 +213,12 @@ enum ViewFilter {
 mod routine;
 pub(crate) type AttemptSettings = RefCell<Option<Box<SessionSettings>>>;
 
+struct ParentProjection {
+    width: usize,
+    // Identical layouts can share the complete row.
+    fields: Option<Vec<Option<usize>>>,
+}
+
 pub(super) struct Calls<'a> {
     session: &'a Session,
     access: &'a Access<'a>,
@@ -235,6 +241,7 @@ pub(super) struct Calls<'a> {
     view_filters: RefCell<std::collections::BTreeMap<Oid, ViewFilter>>,
     comparisons: RefCell<std::collections::BTreeMap<Oid, Arc<physical_expr::PhysicalExpr>>>,
     returned_records: RefCell<super::record::RecordCasts>,
+    parent_projections: RefCell<std::collections::BTreeMap<(Oid, Oid), ParentProjection>>,
     record_fields: RefCell<std::collections::BTreeMap<sql_types::postgres::Oid, std::sync::Arc<[sql_types::SqlType]>>>,
     config: OnceCell<std::sync::Arc<variables::instance::Snapshot>>,
 }
@@ -262,6 +269,7 @@ impl<'a> Calls<'a> {
             view_filters: RefCell::default(),
             comparisons: RefCell::default(),
             returned_records: RefCell::default(),
+            parent_projections: RefCell::default(),
             record_fields: RefCell::default(),
             config: OnceCell::new(),
         }
@@ -356,6 +364,18 @@ impl<'a> Calls<'a> {
 
     // sql-function cannot depend on catalog or error. Recover the original
     // diagnostic at the boundary of the execution attempt.
+    fn domain_input_checks(&self, oid: Oid) -> error::Result<Arc<[catalog::Check]>> {
+        use std::collections::btree_map::Entry;
+        let mut cache = self.domain_checks.borrow_mut();
+        let checks = match cache.entry(oid) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(self.access.resolver()?.domain_input_checks(oid)?.into()),
+        };
+        // A CHECK may invoke another domain conversion. Release the cache
+        // borrow before executing any of its functions.
+        Ok(Arc::clone(checks))
+    }
+
     fn service_failure(&self, error: error::Error) -> FunctionError {
         self.service_error.borrow_mut().get_or_insert(error);
         FunctionError::Service
@@ -664,14 +684,6 @@ Ok(text(self.access.resolver()?.user_name(Oid(oid as u32))?))
                 Ok(text(if pretty.as_i64() == Ok(Some(1)) { json::line_feeds(raw) } else { raw }))
             }
             (ToJson(Some(ty)), [value]) => self.to_json(value, ty).map(text),
-            (JsonArray { absent, binary }, args) => {
-                if absent && args.iter().any(ScalarValue::is_null) {
-                    let kept = args.iter().filter(|v| !v.is_null()).cloned().collect::<Vec<_>>();
-                    json::build(&kept, false, binary)
-                } else {
-                    json::build(args, false, binary)
-                }
-            }
             (JsonPopulate { mode, target, .. }, args) => self.populate_scalar(target, mode, args, None),
             (JsonRecord, args) => json::record(args).map(text),
             (JsonKey(ty), [value]) => self.json_key(value, ty).map(text),
@@ -748,14 +760,7 @@ Ok(text(self.access.resolver()?.user_name(Oid(oid as u32))?))
                     return Err(Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE,
                         "field position must not be zero").into());
                 }
-                if delimiter.is_empty() {
-                    return Ok(text(if field.abs() == 1 { input } else { "" }));
-                }
-                // Count from the left even for a negative field. Reversing
-                // the search changes which overlapping delimiters match.
-                let mut parts = input.split(delimiter);
-                let index = if field < 0 { parts.clone().count() as i64 + field } else { field - 1 };
-                Ok(text(usize::try_from(index).ok().and_then(|i| parts.nth(i)).unwrap_or("")))
+                Ok(text(sql_function::split_field(input, delimiter, field)))
             }
             (StartsWith, [input, prefix]) =>{let input=input.as_bytes().ok().flatten().ok_or_else(||sql_error::invalid_row())?;let prefix=prefix.as_bytes().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 Ok(ScalarValue::bigint(i64::from(input.starts_with(prefix))))
@@ -764,7 +769,7 @@ Ok(ScalarValue::bigint(i64::from(input.starts_with(prefix))))
 
                 let decode = |v| std::str::from_utf8(v).map_err(|_| sql_error::invalid_row());
                 let (input, from, to) = (decode(input)?, decode(from)?, decode(to)?);
-                Ok(text(if from.is_empty() { input.to_owned() } else { input.replace(from, to) }))
+                Ok(text(sql_function::replace_text(input, from, to)))
 
             }
             (FunctionDefinition, [id]) => Ok(self.access.resolver()?
@@ -1067,16 +1072,7 @@ Ok(self.access.resolver()?.constraint_definition(
             }
             (RangeBound { upper, subtype }, [value]) => range::bound(text_arg(value)?, upper, subtype),
             (DomainInput(oid, position), [value]) => {
-                let mut cache = self.domain_checks.borrow_mut();
-                let checks = match cache.entry(oid) {
-                    std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
-                    std::collections::btree_map::Entry::Vacant(entry) => {
-                        entry.insert(self.access.resolver()?.domain_input_checks(oid)?.into())
-                    }
-                };
-                // A function invoked by a CHECK can itself coerce another domain.
-                let checks = std::sync::Arc::clone(checks);
-                drop(cache);
+                let checks = self.domain_input_checks(oid)?;
                 for check in checks.iter() {
                     if let Err(error) = check.verify_with_calls("", arguments, None, &|f, args| self.invoke(f, args)) {
                         if let Some(offset) = position {
@@ -1606,6 +1602,10 @@ impl Calls<'_> {
 }
 
 impl ExecutionServices for Calls<'_> {
+    fn warning(&self, state: SqlState, message: String) {
+        self.session.notices.borrow_mut().push(super::Notice::new("WARNING", state, message));
+    }
+
     fn mark_sleeping(&self, sleeping: bool) {
         if let Some(activity) = self.session.backend_activity.as_ref() {
             activity.sleeping.store(sleeping, std::sync::atomic::Ordering::Relaxed);
@@ -1618,6 +1618,40 @@ impl ExecutionServices for Calls<'_> {
 
     fn call(&self, function: SessionFunction, arguments: &[ScalarValue]) -> Result<ScalarValue, FunctionError> {
         self.invoke(function, arguments).map_err(|error| self.service_failure(error))
+    }
+
+    fn take_domain_violation(&self) -> Option<sql_error::Diagnostic> {
+        use sql_error::{Diagnostic, SqlState};
+        let mut pending = self.service_error.borrow_mut();
+        let error = pending.as_ref()?;
+        let report = if let Some(report) = Diagnostic::from_error(error) {
+            if !matches!(report.state, SqlState::NOT_NULL_VIOLATION | SqlState::CHECK_VIOLATION) {
+                return None;
+            }
+            report.clone()
+        } else if matches!(error.downcast_ref::<catalog::Error>(),
+            Some(catalog::Error::DomainNull { .. } | catalog::Error::DomainCheckViolation { .. }))
+        {
+            return crate::into_diagnostic(pending.take()?).ok();
+        } else {
+            return None;
+        };
+        pending.take();
+        Some(report)
+    }
+
+    fn domain_has_constraints(&self, oid: Oid) -> Result<bool, FunctionError> {
+        self.domain_input_checks(oid).map(|checks| !checks.is_empty()).map_err(|e| self.service_failure(e))
+    }
+
+    fn json_input(&self, raw: sql_function::JsonInput<'_>, ty: &sql_types::SqlType) -> Result<ScalarValue, FunctionError> {
+        self.json_conversion(raw, ty).map_err(|error| match crate::into_diagnostic(error) {
+            // Arithmetic executed by a domain CHECK is outside path error handling.
+            Ok(report) if report.state == sql_error::SqlState::DIVISION_BY_ZERO =>
+                self.service_failure(report.into()),
+            Ok(report) => FunctionError::Function(Box::new(report)),
+            Err(error) => self.service_failure(error.into()),
+        })
     }
 
     fn call_typed(&self, function: SessionFunction, args: &[ScalarValue], result: &sql_types::SqlType)
@@ -1644,6 +1678,9 @@ impl ExecutionServices for Calls<'_> {
 
     fn call_set_in(&self, function: SessionFunction, arguments: &[ScalarValue], result: &sql_types::SqlType,
         set: sql_function::SetContext<'_>) -> Result<sql_function::SetRows, FunctionError> {
+        if let SessionFunction::JsonbPathQuery { tz } = function {
+            return sql_function::jsonb_path_rows(arguments, tz, self.context().functions, set.reserve);
+        }
         if let SessionFunction::Stored(call) = function {
             let rows = self
                 .invoke_routine_set(call, arguments, set, result)
@@ -1695,6 +1732,38 @@ impl ExecutionServices for Calls<'_> {
             return Ok(Box::new(rows.into_iter().map(Ok)));
         }
         self.call_set(function, args)
+    }
+
+    fn parent_record(&self, source: Oid, target: Oid, row: ScalarValue) -> Result<ScalarValue, FunctionError> {
+        use std::collections::btree_map::Entry;
+        let mut cache = self.parent_projections.borrow_mut();
+        let plan = match cache.entry((source, target)) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let resolver = self.access.resolver().map_err(|e| self.service_failure(e))?;
+                if !resolver.inherits_row_type(source, target).map_err(|e| self.service_failure(e.into()))? {
+                    return Err(FunctionError::TypeMismatch);
+                }
+                let child = resolver.composite_fields(source).map_err(|e| self.service_failure(e.into()))?;
+                let parent = resolver.composite_fields(target).map_err(|e| self.service_failure(e.into()))?;
+                let fields = if child == parent {
+                    None
+                } else {
+                    // Multiple inheritance can put parent columns anywhere.
+                    let mut slots = Vec::with_capacity(parent.len());
+                    for field in &parent {
+                        let slot = child.iter().position(|f| f == field).ok_or(FunctionError::TypeMismatch)?;
+                        slots.push(Some(slot));
+                    }
+                    Some(slots)
+                };
+                entry.insert(ParentProjection { width: child.len(), fields })
+            }
+        };
+        let Some(fields) = &plan.fields else { return Ok(row) };
+        let bytes = row.as_bytes()?.ok_or(FunctionError::TypeMismatch)?;
+        let result = values::record::project(bytes, plan.width, fields)?;
+        ScalarValue::text(result.into(), charset::TextCollation::C).map_err(|_| FunctionError::InvalidText)
     }
 
     fn composite_types(&self, oid: Oid) -> Result<Vec<sql_types::SqlType>, FunctionError> {

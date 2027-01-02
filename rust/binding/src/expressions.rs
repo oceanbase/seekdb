@@ -317,11 +317,14 @@ pub fn bind_row_expression(
             } else {
                 "partition key"
             };
-            Err(Diagnostic::error(
+            let report = Diagnostic::error(
                 SqlState::INVALID_OBJECT_DEFINITION,
                 format!("functions in {name} expression must be marked IMMUTABLE"),
-            )
-            .into())
+            );
+            if matches!(usage, Index) {
+                return Err(report.at_offset(node.unparenthesized().span().start).into());
+            }
+            Err(report.into())
         }
         _ => Ok(value),
     }?;

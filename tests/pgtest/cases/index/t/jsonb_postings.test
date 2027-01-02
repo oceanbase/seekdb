@@ -6,6 +6,7 @@ create index gin_arr on jdocs using gin((j->'array'));
 set enable_seqscan=off;
 EXPLAIN (ANALYZE, BUFFERS OFF, TIMING OFF, SUMMARY OFF, COSTS OFF) select id from jdocs where id > 1 and j->'array' ? 'a';
 EXPLAIN (FORMAT JSON, ANALYZE, BUFFERS OFF, TIMING OFF, SUMMARY OFF, VERBOSE, COSTS OFF) select id from jdocs where id > 1 and j->'array' ? 'a';
+-- The first exact posting satisfies LIMIT without looking ahead at the nested collision.
 EXPLAIN (ANALYZE, BUFFERS OFF, TIMING OFF, SUMMARY OFF, COSTS OFF) select id from jdocs where j @@ '$.v == null' limit 1;
 EXPLAIN (ANALYZE, BUFFERS OFF, TIMING OFF, SUMMARY OFF, COSTS OFF) select id from jdocs where j @@ '$.v == null' and id < 3;
 EXPLAIN (ANALYZE, BUFFERS OFF, TIMING OFF, SUMMARY OFF, COSTS OFF) select id from jdocs where id < 3 and j @@ '$.v == null';

@@ -1,0 +1,10 @@
+arr	ty
+["a"]	character varying
+keep_json_null	mixed
+[null]	[1, "x"]
+nested
+[{"f1":1,"f2":2}, [1,2]]
+a	b
+["a"]	[2, null]
+v	q
+1	[1]

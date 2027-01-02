@@ -18,7 +18,7 @@ use super::{
     expressions, Access, Description, Input, Label, Node, Operator, Origins, Slots, Source,
 };
 use physical_expr::{PhysicalExpr, PhysicalExprKind};
-use sql_types::postgres::identifier::quote;
+use sql_types::postgres::{identifier::quote, routines::SessionFunction};
 use std::sync::{Arc, Weak};
 
 pub(super) struct Origin {
@@ -98,7 +98,18 @@ impl<'a> Description<'a> {
                 .ok()?
                 .function_name(oid, self.verbose)
                 .ok()?,
-            None => (None, origin.alias.clone()),
+            None => {
+                // SQL/JSON syntax has no catalog OID. Its range alias can
+                // differ from the operation being executed.
+                let name = match function.kind() {
+                    PhysicalExprKind::SessionCall {
+                        function: SessionFunction::SqlJson(options),
+                        ..
+                    } => options.name().to_owned(),
+                    _ => origin.alias.clone(),
+                };
+                (None, name)
+            }
         };
         let mut alias = origin.alias.clone();
         let mut i = 0;
@@ -146,6 +157,10 @@ impl<'a> Description<'a> {
                     .map(|member| expressions::term(access, &member.expression, slots, outer, 0))
                     .collect::<Option<Vec<_>>>()
                     .map(|calls| calls.join(", ")),
+                PhysicalExprKind::SessionCall {
+                    function: SessionFunction::SqlJson(_),
+                    ..
+                } => expressions::term(access, function, slots, outer, 0),
                 PhysicalExprKind::Call { arguments, .. } => call(arguments),
                 PhysicalExprKind::SessionCall { arguments, .. }
                 | PhysicalExprKind::SqlCall { arguments, .. } => call(arguments),

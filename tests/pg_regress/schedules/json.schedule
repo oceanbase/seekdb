@@ -1,0 +1,9 @@
+test: json
+test: json_encoding
+test: jsonb
+test: jsonpath
+test: jsonpath_encoding
+test: jsonb_jsonpath
+test: sqljson
+test: sqljson_queryfuncs
+test: sqljson_jsontable

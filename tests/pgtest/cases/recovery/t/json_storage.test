@@ -1,0 +1,54 @@
+--disable_query_log
+CREATE TABLE recovered_docs(id int PRIMARY KEY, d jsonb);
+INSERT INTO recovered_docs VALUES (1,jsonb_build_object('a',1.20,'pad',repeat('z',65536)));
+ALTER TABLE recovered_docs ADD COLUMN p jsonpath DEFAULT '$.a';
+ALTER TABLE recovered_docs ALTER COLUMN p SET DEFAULT '$.b';
+INSERT INTO recovered_docs VALUES (2, '{"b":2}');
+INSERT INTO recovered_docs SELECT 3, jsonb_agg(i ORDER BY i), '$[31]'::jsonpath FROM generate_series(1,33) s(i);
+BEGIN;
+UPDATE recovered_docs SET d='{}', p='$.x' WHERE id=1;
+--kill
+--start
+SELECT id,p,jsonb_path_query_first(d,p) AS n,length(d->>'pad') AS len FROM recovered_docs ORDER BY id;
+UPDATE recovered_docs SET d=jsonb_set(d,'{a}','3.40') WHERE id=1;
+UPDATE recovered_docs SET d=jsonb_set(d,'{31}','4.50') WHERE id=3;
+--shutdown
+--start
+SELECT id,p,jsonb_path_query_first(d,p) AS n,length(d->>'pad') AS len FROM recovered_docs ORDER BY id;
+DROP TABLE recovered_docs;
+CREATE TABLE json_overflow(id int PRIMARY KEY, d jsonb, p jsonpath, spare jsonb);
+INSERT INTO json_overflow SELECT i,jsonb_build_object('n',i,'pad',repeat('x',1048576)), '$.n', to_jsonb(repeat('y',1048576)) FROM generate_series(1,10) s(i);
+--shutdown
+--start
+SELECT sum(jsonb_path_query_first(d,p)::int) AS n,sum(length(d->>'pad')) AS bytes FROM json_overflow;
+UPDATE json_overflow SET d=jsonb_set(d,'{n}','123.4500') WHERE id=2;
+DELETE FROM json_overflow WHERE id=4;
+BEGIN;
+UPDATE json_overflow SET d='{}', p='$.missing', spare=NULL;
+--kill
+--start
+SELECT sum(jsonb_path_query_first(d,p)::numeric) AS n,sum(length(d->>'pad')) AS bytes,sum(length(spare#>>'{}')) AS extra FROM json_overflow;
+SELECT sum(j.n) AS total FROM json_overflow t, LATERAL JSON_TABLE(t.d,'$' COLUMNS(n numeric)) j;
+DROP TABLE json_overflow;
+CREATE TABLE wide_docs (
+  id int PRIMARY KEY, prefix text,
+  a1 int, a2 int, a3 int, a4 int, a5 int, a6 int, a7 int, a8 int,
+  b1 int, b2 int, b3 int, b4 int, b5 int, b6 int, b7 int, b8 int,
+  d jsonb, p jsonpath, suffix text
+);
+INSERT INTO wide_docs(id,prefix,d,p,suffix)
+SELECT i,repeat('p',i%31),jsonb_build_object('n',i),'$.n',repeat('q',i%5) FROM generate_series(1,257) s(i);
+ALTER TABLE wide_docs DROP COLUMN b2;
+ALTER TABLE wide_docs ADD COLUMN extra jsonb DEFAULT '{"k":7}';
+UPDATE wide_docs SET prefix=repeat('x',513), d='{"v":42}', p='$.v' WHERE id%7=0;
+BEGIN;
+UPDATE wide_docs SET prefix='', p=NULL, extra=NULL;
+--kill
+--start
+SELECT count(p) AS paths, sum(jsonb_path_query_first(d,p)::int) AS n, sum(length(prefix)) AS len, sum((extra->>'k')::int) AS k FROM wide_docs;
+DELETE FROM wide_docs WHERE id BETWEEN 127 AND 129;
+UPDATE wide_docs SET prefix=NULL,suffix='',d='{"n":1}',p='$.n' WHERE id%11=0;
+--shutdown
+--start
+SELECT count(p) AS paths, sum(jsonb_path_query_first(d,p)::int) AS n, sum(length(prefix)) AS len, sum(length(suffix)) AS tail FROM wide_docs;
+DROP TABLE wide_docs;

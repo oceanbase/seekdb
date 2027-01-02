@@ -68,7 +68,7 @@ use crate::{
     log::{self, Event},
     mvcc::{
         Dml, FrozenTabletRow, Mutation, OwnedScanRow, PointChange,
-        ReservationPlan, Rows, ScanChange, ScanPage, ScanPageRow, ScanRange, TabletId,
+        ReservationPlan, Rows, ScanChange, ScanPage, ScanPageRow, ScanRange, ScanValues, SharedChange, TabletId,
         TabletIndex, TabletRowsExport, VisibleVersion,
     },
     StorageEffect,
@@ -694,21 +694,29 @@ impl Snapshot {
     /// A latest-only cache may serve this view only if the key hasn't
     /// changed since its snapshot. Never export private writes to that cache.
     pub fn cache_generation(&self, slot: u16) -> Option<u64> {
-        self.visible_generation(|live| live.generations.get(&slot).copied().unwrap_or(0))
+        let state = self.handles.reader.state.read().unwrap();
+        if self.private_catalog {
+            // Catalog writes register their slots before becoming visible.
+            // Later writes and savepoint rollback can only add exclusions.
+            // Check under the publication lock and fail closed once the
+            // workspace retires, including for snapshots held past abort.
+            let owner = self.view.transaction?.tx;
+            let entry = state.transactions.get(&owner)?;
+            if entry.outcome() != Outcome::Active || entry.workspace.get()?.invalidations.contains(&slot) {
+                return None;
+            }
+        }
+        let version = state.live.generations.get(&slot).copied().unwrap_or(0);
+        (version <= self.version()).then_some(version)
     }
 
     /// Whole plans can depend on several catalog keys, including overloads.
     /// Data-only commits leave the catalog generation unchanged.
     pub fn catalog_generation(&self) -> Option<u64> {
-        self.visible_generation(|live| live.last_invalidation)
-    }
-
-    fn visible_generation(&self, generation: impl FnOnce(&LiveState) -> u64) -> Option<u64> {
         if self.private_catalog {
             return None;
         }
-        let state = self.handles.reader.state.read().unwrap();
-        let version = generation(&state.live);
+        let version = self.handles.reader.state.read().unwrap().live.last_invalidation;
         (version <= self.version()).then_some(version)
     }
 
@@ -954,7 +962,7 @@ impl PhysicalReadLease {
     }
 
     pub fn check_physical_scan_range(&self, range: ScanRange<'_>) -> Result<()> {
-        let changes = self.project_point_changes(ScanRange { limit: 1, ..range }, false)?;
+        let changes = self.scan_values(ScanRange { limit: 1, ..range }, ScanValues::Presence)?;
         if changes.is_empty() { Ok(()) } else { Err(Error::PhysicalMergeRequired) }
     }
 
@@ -1073,17 +1081,24 @@ impl PhysicalReadLease {
     /// Page through overlay keys without copying their values. The flag distinguishes
     /// a present row from a tombstone that hides the key in physical storage.
     pub fn scan_key_changes(&self, range: ScanRange<'_>) -> Result<Vec<(Vec<u8>, bool)>> {
-        Ok(self.project_point_changes(range, false)?.into_iter()
-            .map(|(key, change)| (key, change.value.is_some())).collect())
+        Ok(self.scan_values(range, ScanValues::Presence)?.into_iter()
+            .map(|(key, change)| (key.to_vec(), change.value.is_some())).collect())
     }
 
     /// Return ordered overlay mutations, retaining physical predecessor bounds.
     pub fn scan_point_changes(&self, range: ScanRange<'_>) -> Result<Vec<(Vec<u8>, PointChange)>> {
-        self.project_point_changes(range, true)
+        Ok(self.scan_values(range, ScanValues::Projected)?.into_iter()
+            .map(|(key, change)| (key.to_vec(), change)).collect())
     }
 
-    /// Presence-only scans preserve version and delta metadata but omit value bytes.
-    pub fn project_point_changes(&self, range: ScanRange<'_>, include_values: bool) -> Result<Vec<(Vec<u8>, PointChange)>> {
+    /// Share keys with the pinned overlay page. Resident values are complete
+    /// immutable images. The consumer applies the projection to those images.
+    /// Deltas and patched versions still materialize only selected columns.
+    pub fn scan_row_views(&self, range: ScanRange<'_>, include_values: bool) -> Result<Vec<SharedChange>> {
+        self.scan_values(range, if include_values { ScanValues::ShareResident } else { ScanValues::Presence })
+    }
+
+    fn scan_values(&self, range: ScanRange<'_>, values: ScanValues) -> Result<Vec<SharedChange>> {
         // The lease pins the coverage checked at registration. Still validate
         // the snapshot and bounds on pull, including after a transaction ends.
         if self.snapshot.view_for(self.tablet).covered_by(self.coverage) {
@@ -1093,7 +1108,7 @@ impl PhysicalReadLease {
             return Ok(Vec::new());
         }
         self.with_scan_view(range, |rows, view, range| {
-            rows.scan_point_changes(self.tablet, view, range, self.coverage, &self.projection, include_values)
+            rows.scan_point_changes(self.tablet, view, range, self.coverage, &self.projection, values)
         })
     }
 

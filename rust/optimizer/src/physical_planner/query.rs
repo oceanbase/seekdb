@@ -166,7 +166,7 @@ fn project_function(
     slots: &mut Vec<std::sync::Arc<physical_expr::PhysicalExpr>>,
 ) -> Result<(), PlanBuildError> {
     use physical_expr::{PhysicalExpr, PhysicalExprKind};
-    let (arguments, call) = match function.kind() {
+    let (mut arguments, call) = match function.kind() {
         PhysicalExprKind::Call { function, arguments, .. }
             if function.row_function().is_some_and(|f| f.returns_set() || !f.output_fields().is_empty()) =>
                 (arguments.to_vec(), function.row_function()),
@@ -176,15 +176,23 @@ fn project_function(
                 (arguments.clone(), Some(*function)),
         _ => (vec![function.clone()], None),
     };
+    // Only the context, row path and PASSING values are scan inputs.
+    // Column expressions execute against each matched document.
+    let columns = if matches!(call, Some(sql_types::postgres::routines::SessionFunction::SqlJson(_))) {
+        arguments.split_off(3)
+    } else {
+        Vec::new()
+    };
     let start = slots.len();
     slots.extend(arguments);
     let slot = |i: usize| PhysicalExprKind::Input(InputSlot(start + i));
     let kind = if let Some(call) = call {
-        let arguments = slots[start..]
+        let mut arguments: Vec<_> = slots[start..]
             .iter()
             .enumerate()
             .map(|(i, field)| PhysicalExpr::try_new(slot(i), field.result_type().clone()))
             .collect::<Result<_, _>>()?;
+        arguments.extend(columns);
         let fields = match function.kind() {
             PhysicalExprKind::SessionCall { fields, .. } => fields.clone(),
             _ => Box::default(),
@@ -2495,6 +2503,12 @@ impl<'a, C: PlanCatalog> PhysicalPlanBuilder<'a, C> {
             && (matches!(node, LogicalPlan::Join { .. }) && (!spec.order.is_empty() || !catalog.sort_enabled())
                 || (matches!(node, LogicalPlan::Scan { .. }) && !catalog.sort_enabled()
                     && spec.group_sets.is_empty() && !spec.group_keys.is_empty()
+                    && spec.can_hash_group_inputs())
+                // An unordered JSONB group can compare a normalized key once
+                // per input instead of walking both documents at each sort comparison.
+                || (matches!(node, LogicalPlan::Scan { .. }) && spec.order.is_empty()
+                    && spec.group_sets.is_empty() && spec.group_keys.iter().any(|key|
+                        key.expression.sql_type().is_some_and(|ty| ty.builtin() == Some(sql_types::Oid::JSONB)))
                     && spec.can_hash_group_inputs())
                 || spec.groups_expanded_rows()
                 || (!spec.group_keys.is_empty() && spec.group_sets.is_empty() && spec.order.is_empty()

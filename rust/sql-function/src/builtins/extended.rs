@@ -200,17 +200,73 @@ fn apply_jsonb_concat(left: &ScalarValue, right: &ScalarValue) -> Result<ScalarV
 }
 
 fn apply_jsonb_contains(document: &ScalarValue, query: &ScalarValue) -> Result<ScalarValue, Error> {
-    json::postgres::contains(stored_text(document)?, stored_text(query)?)
+    use json::postgres::jsonb::Node;
+    let left = document.json_storage(Oid::JSONB)?;
+    let right = query.json_storage(Oid::JSONB)?;
+    Node::root(&left).and_then(|a| json::postgres::contains(a, Node::root(&right)?))
         .map(ScalarValue::boolean)
         .map_err(|_| Error::InvalidText)
 }
 
 fn apply_jsonb_exists(document: &ScalarValue, key: &ScalarValue) -> Result<ScalarValue, Error> {
-    let raw = stored_text(document)?;
     let key = stored_text(key)?;
+    if let Some(node) = jsonb_root(document)? {
+        return Ok(ScalarValue::boolean(
+            node.exists(key).map_err(|_| Error::InvalidText)?,
+        ));
+    }
+    let raw = stored_text(document)?;
     Ok(ScalarValue::boolean(
         json::postgres::exists(raw, key).map_err(|_| Error::InvalidText)?,
     ))
+}
+
+fn jsonb_root(document: &ScalarValue) -> Result<Option<json::postgres::jsonb::Node<'_>>, Error> {
+    document
+        .packed_json(Oid::JSONB)
+        .map(json::postgres::jsonb::Node::root)
+        .transpose()
+        .map_err(|_| Error::InvalidText)
+}
+
+fn jsonb_result(
+    node: Option<json::postgres::jsonb::Node<'_>>,
+    as_text: bool,
+) -> Result<ScalarValue, Error> {
+    let Some(node) = node else {
+        return Ok(ScalarValue::NULL);
+    };
+    if as_text {
+        let value = node.extract_text().map_err(|_| Error::InvalidText)?;
+        return match value {
+            Some(raw) => Ok(ScalarValue::from_pg_text(&raw)?),
+            None => Ok(ScalarValue::NULL),
+        };
+    }
+    Ok(ScalarValue::from_json_storage(Oid::JSONB, node.to_bytes())?)
+}
+
+fn json_segments(
+    document: &ScalarValue,
+    path: &[Option<String>],
+    as_text: bool,
+) -> Result<ScalarValue, Error> {
+    if let Some(mut node) = jsonb_root(document)? {
+        for key in path {
+            let Some(key) = key else {
+                return Ok(ScalarValue::NULL);
+            };
+            let Some(next) = node.at(key).map_err(|_| Error::InvalidText)? else {
+                return Ok(ScalarValue::NULL);
+            };
+            node = next;
+        }
+        return jsonb_result(Some(node), as_text);
+    }
+    let raw = stored_text(document)?;
+    Ok(json::postgres::extract_path(raw, path, as_text)
+        .map_err(|err| super::cast::json_error(raw, err))?
+        .map_or(ScalarValue::NULL, text))
 }
 
 fn json_field(
@@ -221,19 +277,25 @@ fn json_field(
     jsonb: bool,
 ) -> Result<ScalarValue, Error> {
     use json::postgres::Subscript;
-    let raw = stored_text(document)?;
     if subscript == Oid::TEXT_ARRAY {
         let path = stored_text(key)?;
         let path = Array::parse(path, subscript).ok_or(Error::InvalidText)?;
-        return Ok(json::postgres::extract_path(raw, &path.elements, as_text)
-            .map_err(|err| super::cast::json_error(raw, err))?
-            .map_or(ScalarValue::NULL, text));
+        return json_segments(document, &path.elements, as_text);
     }
     let selector = match subscript {
         Oid::INT4 => Subscript::Element(key.as_i64()?.ok_or(Error::TypeMismatch)?),
         Oid::TEXT => Subscript::Field(stored_text(key)?),
         _ => return Err(Error::InvalidProgram),
     };
+    if let Some(node) = jsonb_root(document)? {
+        // Only -> treats a scalar as a one-element array. #> does not.
+        let item = match selector {
+            Subscript::Element(0 | -1) if !matches!(node.kind(), "object" | "array") => Some(node),
+            _ => node.get(selector).map_err(|_| Error::InvalidText)?,
+        };
+        return jsonb_result(item, as_text);
+    }
+    let raw = stored_text(document)?;
     Ok(json::postgres::extract(raw, selector, as_text, jsonb)
         .map_err(|err| super::cast::json_error(raw, err))?
         .map_or(ScalarValue::NULL, text))
@@ -482,6 +544,9 @@ pub(crate) fn json_object(call: &FunctionCall<'_>) -> Result<ScalarValue, Error>
 }
 
 pub(crate) fn json_array_length(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+    if let Some(node) = jsonb_root(call.value(0)?)? {
+        if node.kind() == "array" { return Ok(ScalarValue::bigint(node.count() as i64)); }
+    }
     let input = stored_text(call.value(0)?)?.trim_start();
     if !input.starts_with('[') {
         let message = if input.starts_with('{') {
@@ -499,6 +564,9 @@ pub(crate) fn json_array_length(call: &FunctionCall<'_>) -> Result<ScalarValue, 
 }
 
 pub(crate) fn json_type_of(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+    if let Some(node) = jsonb_root(call.value(0)?)? {
+        return Ok(text(node.kind().to_owned()));
+    }
     let input = stored_text(call.value(0)?)?;
     let kind = match input.trim_start().as_bytes().first() {
         Some(b'{') => "object",
@@ -525,8 +593,11 @@ pub(crate) fn column_size(call: &FunctionCall<'_>) -> Result<ScalarValue, Error>
 
     let width = match source {
         Oid::JSONB => {
-            let raw = stored_text(value)?;
-            json::postgres::binary_size(raw).map_err(|_| Error::InvalidText)?
+            if let Some(node) = jsonb_root(value)? {
+                node.pg_size().map_err(|_| Error::InvalidText)?
+            } else {
+                json::postgres::binary_size(stored_text(value)?).map_err(|_| Error::InvalidText)?
+            }
         }
         Oid::JSON | Oid::TEXT | Oid::VARCHAR | Oid::BYTEA => {
             4 + value.as_bytes()?.ok_or(Error::TypeMismatch)?.len()
@@ -713,13 +784,10 @@ fn json_path(call: &FunctionCall<'_>, as_text: bool) -> Result<ScalarValue, Erro
     if call.argument_type(1)?.oid() == Oid::TEXT_ARRAY {
         return json_field(call.value(0)?, call.value(1)?, Oid::TEXT_ARRAY, as_text, true);
     }
-    let document = call.text(0)?;
     let path = (1..call.arguments().len())
         .map(|i| call.text(i).map(|key| Some(key.into_owned())))
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(json::postgres::extract_path(&document, &path, as_text)
-        .map_err(|err| super::cast::json_error(&document, err))?
-        .map_or(ScalarValue::NULL, text))
+    json_segments(call.value(0)?, &path, as_text)
 }
 
 pub(crate) fn json_extract_path(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
@@ -811,9 +879,8 @@ pub(crate) fn jsonb_array_element_text(call: &FunctionCall<'_>) -> Result<Scalar
 }
 
 pub(crate) fn jsonb_cmp(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
-    json::postgres::compare(&call.text(0)?, &call.text(1)?)
-        .map(|order| ScalarValue::bigint(order as i64))
-        .map_err(|_| Error::InvalidText)
+    let result = call.value(0)?.compare_jsonb(call.value(1)?)?;
+    Ok(ScalarValue::bigint(i64::from(result)))
 }
 
 pub(crate) fn jsonb_pretty(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
@@ -857,44 +924,7 @@ pub(crate) fn jsonb_concat(call: &FunctionCall<'_>) -> Result<ScalarValue, Error
     apply_jsonb_concat(call.value(0)?, call.value(1)?)
 }
 
-pub(crate) fn jsonb_path_operator(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
-    use sql_types::postgres::builtins::procedure;
-    let oid = call.info.description.function_oid;
-    let document = stored_text(call.value(0)?)?;
-    let path = stored_text(call.value(1)?)?;
-    use json::postgres::jsonpath::{evaluate, EvaluationError};
-    let control = call.context().control;
-    let result = if oid == procedure::JSONB_PATH_QUERY_ARRAY {
-        let vars = stored_text(call.value(2)?)?;
-        let silent = call.value(3)?.as_i64()? == Some(1);
-        json::postgres::jsonpath::query_array(
-            document,
-            path,
-            vars,
-            silent,
-            control.memory_budget_bytes(),
-            || control.check(),
-        )
-        .map(text)
-    } else {
-        evaluate(
-            document,
-            path,
-            oid == procedure::JSONB_PATH_EXISTS_OPR,
-            control.memory_budget_bytes(),
-            || control.check(),
-        )
-        .map(|value| value.map_or(ScalarValue::NULL, ScalarValue::boolean))
-    };
-    result.map_err(|error| match error {
-            EvaluationError::InvalidPath => Error::InvalidText,
-            EvaluationError::Input(error) => super::cast::json_error(document, error),
-            EvaluationError::MemoryLimit => Error::Function(Box::new(sql_error::Diagnostic::error(
-                sql_error::SqlState::OUT_OF_MEMORY, "query memory limit exceeded",
-            ))),
-            EvaluationError::Interrupted(error) => error,
-        })
-}
+pub(crate) use super::jsonpath::jsonb_path_operator;
 
 pub(crate) fn jsonb_contains(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     apply_jsonb_contains(call.value(0)?, call.value(1)?)
@@ -909,27 +939,25 @@ fn key_array(call: &FunctionCall<'_>) -> Result<Array, Error> {
 }
 
 fn jsonb_exists_keys(call: &FunctionCall<'_>, all: bool) -> Result<ScalarValue, Error> {
-    let input = stored_text(call.value(0)?)?;
     let keys = key_array(call)?;
-    let mut names = std::collections::HashSet::<String>::new();
-    match input.as_bytes().first() {
-        Some(b'{') => {
-            let entries = json::postgres::object_entries(input, json::postgres::ObjectOutput::Keys)
-                .map_err(|_| Error::InvalidText)?;
-            names.extend(entries.into_iter().map(|(key,_)| key));
-        }
-        Some(b'[') => {
-            for raw in json::postgres::array_elements(input).map_err(|_| Error::InvalidText)? {
-                if raw.starts_with('"') {
-                    names.insert(serde_json::from_str(raw).map_err(|_| Error::InvalidText)?);
-                }
+    let data = call.value(0)?.json_storage(Oid::JSONB)?;
+    let document = json::postgres::jsonb::Node::root(&data).map_err(|_| Error::InvalidText)?;
+    let mut names = std::collections::HashSet::new();
+    if document.kind() == "array" {
+        for i in 0..document.count() {
+            let child = document.child(i).map_err(|_| Error::InvalidText)?;
+            if child.kind() == "string" {
+                names.insert(child.extract_text().map_err(|_| Error::InvalidText)?.ok_or(Error::InvalidText)?);
             }
         }
-        Some(b'"') => { names.insert(serde_json::from_str(input).map_err(|_| Error::InvalidText)?); }
-        _ => {}
     }
     for key in keys.elements.iter().flatten() {
-        if names.contains(key) != all { return Ok(ScalarValue::boolean(!all)); }
+        let found = if document.kind() == "array" {
+            names.contains(key.as_str())
+        } else {
+            document.exists(key).map_err(|_| Error::InvalidText)?
+        };
+        if found != all { return Ok(ScalarValue::boolean(!all)); }
     }
     Ok(ScalarValue::boolean(all))
 }

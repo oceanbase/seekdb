@@ -97,10 +97,37 @@ impl ScanPageRow {
     }
 }
 
+/// Complete resident versions can outlive the scan lock. Projections and
+/// merged deltas already have a private buffer and need no extra copy.
+#[derive(Debug)]
+pub enum ChangeValue {
+    Resident(Arc<[u8]>),
+    Materialized(Vec<u8>),
+}
+
+impl std::ops::Deref for ChangeValue {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        match self {
+            Self::Resident(bytes) => bytes,
+            Self::Materialized(bytes) => bytes,
+        }
+    }
+}
+
+impl PartialEq for ChangeValue {
+    fn eq(&self, other: &Self) -> bool {
+        **self == **other
+    }
+}
+
+impl Eq for ChangeValue {}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct PointChange {
     /// A missing value is a visible deletion of this key.
-    pub value: Option<Vec<u8>>,
+    pub value: Option<ChangeValue>,
     /// True when the value contains only assigned columns.
     pub is_delta: bool,
     /// Earliest contributing committed delta, or zero for own remaining writes.
@@ -383,10 +410,10 @@ fn visible_delta<'a>(
             base = DeltaBase::new(version, row.sequence);
             row.data.fill_projection(&mut projected).ok_or(Error::InvalidBatch)?;
             if row.data.delta().is_none() || projected.is_complete() {
-                return Ok((projected.encode(), None));
+                return Ok((projected.encode().ok_or(Error::InvalidBatch)?, None));
             }
         }
-        return Ok((projected.encode(), Some(base)));
+        return Ok((projected.encode().ok_or(Error::InvalidBatch)?, Some(base)));
     }
     let delta = row.data.delta().ok_or(Error::InvalidBatch)?;
     let data = fold_delta(delta, older.map(|(row, version)| {
@@ -400,6 +427,17 @@ fn visible_delta<'a>(
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScanValues {
+    Presence,
+    Projected,
+    ShareResident,
+}
+
+/// A visible overlay change pins its immutable key until the page is drained.
+pub type SharedChange = (Arc<[u8]>, PointChange);
+
+#[inline]
 fn project_change<'a>(
     row: &'a Version,
     older: impl Iterator<Item = &'a Version>,
@@ -407,19 +445,22 @@ fn project_change<'a>(
     view: ReadView,
     coverage: Option<crate::TabletPublication>,
     projection: &[u32],
-    include_values: bool,
+    values: ScanValues,
 ) -> Result<PointChange> {
     let (value, base) = if row.data.delta().is_some() {
         let (value, base) = visible_delta(row, version, older, view, coverage, projection)?;
-        (Some(if include_values { value } else { Vec::new() }), base)
-    } else if !include_values {
-        (row.data.present().then(Vec::new), None)
-    } else {
-        let value = match row.data.flat_value() {
-            Some(bytes) if !projection.is_empty() => Some(crate::project_column_row(bytes, projection)?),
-            _ => row.data.copy_projected_value(projection),
+        (Some(ChangeValue::Materialized(if values == ScanValues::Presence { Vec::new() } else { value })), base)
+    } else if values == ScanValues::Presence {
+        (row.data.present().then(|| ChangeValue::Materialized(Vec::new())), None)
+    } else if let Some(bytes) = row.data.flat_value() {
+        let value = if projection.is_empty() || values == ScanValues::ShareResident {
+            ChangeValue::Resident(Arc::clone(bytes))
+        } else {
+            ChangeValue::Materialized(crate::project_column_row(bytes, projection)?)
         };
-        (value, None)
+        (Some(value), None)
+    } else {
+        (row.data.patched_value(projection).map(ChangeValue::Materialized), None)
     };
     Ok(PointChange {
         value,
@@ -1607,6 +1648,7 @@ impl Rows {
 
     /// Point lookups and scans both visit the newest chain first. A complete
     /// visible image ends the search. Only deltas can need older generations.
+    #[inline]
     fn project_history<'c, T>(
         mut chains: impl Iterator<Item = &'c VersionChain>,
         view: ReadView,
@@ -1697,7 +1739,7 @@ impl Rows {
     ) -> Option<Result<Option<PointChange>>> {
         table.lookup(key, |chain| {
             Self::project_history(chain.into_iter(), view, coverage, |row, older, version| {
-                project_change(row, older, version, view, coverage, projection, true).map(Some)
+                project_change(row, older, version, view, coverage, projection, ScanValues::Projected).map(Some)
             })
         })
     }
@@ -1711,7 +1753,7 @@ impl Rows {
         projection: &[u32],
     ) -> Result<Vec<Option<PointChange>>> {
         self.point_batch(tablet, view, keys, coverage, |row, older, version| {
-            project_change(row, older, version, view, coverage, projection, true).map(Some)
+            project_change(row, older, version, view, coverage, projection, ScanValues::Projected).map(Some)
         })
     }
 
@@ -1858,7 +1900,7 @@ impl Rows {
         })
     }
 
-    // Finish projection under the version guard. No reference into a chain
+    // Merge deltas under the version guard. No reference into a chain
     // escapes the scan, so reclamation does not need to track open pages.
     pub(crate) fn scan_point_changes(
         &self,
@@ -1867,11 +1909,11 @@ impl Rows {
         range: ScanRange<'_>,
         coverage: Option<crate::TabletPublication>,
         projection: &[u32],
-        include_values: bool,
-    ) -> Result<Vec<(Vec<u8>, PointChange)>> {
+        values: ScanValues,
+    ) -> Result<Vec<SharedChange>> {
         self.scan_versions(tablet, view, range, coverage, |key, row, older, version| {
-            let change = project_change(row, older, version, view, coverage, projection, include_values)?;
-            Ok(Some((key.to_vec(), change)))
+            let change = project_change(row, older, version, view, coverage, projection, values)?;
+            Ok(Some((Arc::clone(key), change)))
         })
     }
 
@@ -1890,13 +1932,22 @@ impl Rows {
         if table.older().next().is_none() {
             let rows = table.read_active_range(bounds);
             let mut entries = rows.range(bounds);
-            return std::iter::from_fn(|| if range.reverse { entries.next_back() } else { entries.next() })
+            let mut visible = std::iter::from_fn(|| if range.reverse { entries.next_back() } else { entries.next() })
                 .filter_map(|(key, chain)| {
                     Self::project_history(std::iter::once(chain), view, coverage,
                         |row, older, v| project(key, row, older, v)).transpose()
                 })
-                .take(range.limit)
-                .collect();
+                .take(range.limit);
+            // Most scans request a page. Avoid growing and copying each page
+            // repeatedly, but leave empty ranges allocation-free.
+            let Some(first) = visible.next() else { return Ok(Vec::new()) };
+            let first = first?;
+            let mut page = Vec::with_capacity(range.limit.min(128).min(rows.slot_count()));
+            page.push(first);
+            for row in visible {
+                page.push(row?);
+            }
+            return Ok(page);
         }
         table.read().range(bounds, range.reverse)
             .filter_map(|(key, chains)| {

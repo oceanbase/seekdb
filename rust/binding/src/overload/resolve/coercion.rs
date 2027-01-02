@@ -53,6 +53,7 @@ pub(in crate::overload) fn conversion_path<C: FunctionCatalog + ?Sized>(
     // The array kernel accepts canonical element text for these destinations.
     // Vector types have a distinct external representation.
     let array = (from.is_calendar_array() && (to.is_calendar_array() || to == Oid::TIME_ARRAY))
+        || matches!((from, to), (Oid::INT4_ARRAY, Oid::OID_ARRAY) | (Oid::OID_ARRAY, Oid::INT4_ARRAY))
         || (to == Oid::REGTYPE_ARRAY && matches!(from, Oid::OID_VECTOR | Oid::OID_ARRAY | Oid::INT4_ARRAY | Oid::TEXT_ARRAY))
         || (from.array_element().is_some_and(Oid::is_reg_type) && to == Oid::OID_ARRAY)
         || (matches!(to, Oid::FLOAT4_ARRAY | Oid::FLOAT8_ARRAY | Oid::NUMERIC_ARRAY)

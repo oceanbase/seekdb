@@ -1,0 +1,58 @@
+id	v	len
+1	[1, 2]	65536
+id	v
+1	[1, 2]
+2	[9]
+4	[9]
+id	v	len
+2	[2, 3]	65536
+3	[3, 4]	65536
+4	[4, 5]	65536
+id	v	len
+1	[1, 2]	65536
+2	[2, 3]	65536
+3	[3, 4]	65536
+4	[4, 5]	65536
+id	hit	len
+1	t	8205
+n	path_n	defaults	writers
+10011	10011	420	141
+odds
+4901
+n
+10870
+odds
+5041
+total
+36
+hits
+9
+total	writers	relations
+60	5	5
+total
+60
+total
+36
+total	writers	parts
+12880	160	2
+total
+12880
+total
+24830
+total
+7830
+total
+15660
+rows_seen	docs	labels	writers	defaults_seen	path_sum
+4097	3512	2048	4097	12292	7194918
+id	v	missing	k
+4097	4097	t	4
+4096	4096	f	3
+rows_seen	path_sum
+4096	7166608
+id	v	missing	k
+4095	NULL	t	3
+4094	4094	f	3
+4093	4093	t	3
+rows_seen	path_sum
+4097	7194918

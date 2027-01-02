@@ -1316,11 +1316,10 @@ pub(super) fn project_with_probes<'sql, T, I>(
         let mut expressions = Vec::with_capacity(group.aggregates.len());
         let mut outputs = Vec::with_capacity(group.aggregates.len());
         for (output, window) in group.aggregates {
-            if !query.definitions.contains_key(&window.function.oid) {
-                let types = window.arguments.iter().map(|arg| Ok(output_column(arg)?.sql_type.oid()))
-                    .collect::<Result<Vec<_>,PlanBuildError>>()?;
-                let key = (window.function.oid,types,moving_window(window));
-                let program = query.user_aggregates.get(&key).ok_or(PlanBuildError::Unsupported)?.clone();
+            let json = sql_types::postgres::builtins::procedure::json_aggregate(window.function.oid);
+            if json.is_some() || !query.definitions.contains_key(&window.function.oid) {
+                // Keep the predicate for the transition and share its result with
+                // argument guards. An excluded row must never evaluate a key or value.
                 let mut condition = None;
                 let filter = if let Some(test) = &window.filter {
                     let slot = physical_expr::InputSlot(slots.len());
@@ -1342,7 +1341,23 @@ pub(super) fn project_with_probes<'sql, T, I>(
                     slots.push(value);
                     columns.push(column);
                 }
-                expressions.push(AggregateExpr::User {program,slot,filter,order: Vec::new(),distinct:false,presorted:false});
+                let expr = if let Some(kind) = json {
+                    let (key, argument) = match window.arguments.as_slice() {
+                        [value] if !kind.object => (None, value),
+                        [_, value] if kind.object => (Some(slot), value),
+                        _ => return Err(PlanBuildError::Unsupported),
+                    };
+                    AggregateExpr::JsonAgg {
+                        kind, key, slot: physical_expr::InputSlot(slots.len() - 1),
+                        filter, distinct: false, structured: json_structured(argument),
+                    }
+                } else {
+                    let types = columns[slot.0..].iter().map(|column| column.sql_type.oid()).collect();
+                    let key = (window.function.oid, types, moving_window(window));
+                    let program = query.user_aggregates.get(&key).ok_or(PlanBuildError::Unsupported)?.clone();
+                    AggregateExpr::User {program,slot,filter,order: Vec::new(),distinct:false,presorted:false}
+                };
+                expressions.push(expr);
                 outputs.push(output);
                 continue;
             }
@@ -1352,24 +1367,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                 Some(false) => AggregateFunction::Min,
                 None => aggregate_kind(window.function.oid)?,
             };
-            let expr = if let Some(kind) = sql_types::postgres::builtins::procedure::json_aggregate(window.function.oid) {
-                let (key, argument) = match window.arguments.as_slice() {
-                    [value] if !kind.object => (None, value),
-                    [name, value] if kind.object => {
-                        let key = physical_expr::InputSlot(slots.len());
-                        slots.push(bindings.expression(name)?);
-                        columns.push(output_column(name)?);
-                        (Some(key), value)
-                    }
-                    _ => return Err(PlanBuildError::Unsupported),
-                };
-                let slot = physical_expr::InputSlot(slots.len());
-                slots.push(bindings.expression(argument)?);
-                columns.push(output_column(argument)?);
-                AggregateExpr::JsonAgg {
-                    kind, key, slot, filter: None, distinct: false, structured: json_structured(argument),
-                }
-            } else if function == AggregateFunction::StringAgg {
+            let expr = if function == AggregateFunction::StringAgg {
                 let [value, delimiter] = window.arguments.as_slice() else { return Err(PlanBuildError::Unsupported); };
                 let slot = physical_expr::InputSlot(slots.len());
                 for argument in [value, delimiter] {

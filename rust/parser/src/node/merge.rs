@@ -168,7 +168,7 @@ impl Node {
         source.as_named_table()?;
         let mut query = Box::<Select>::default();
         query.from = vec![target.copy_subtree(), source.copy_subtree()];
-        query.filter = Some(crate::query::query_filter(update).copy_subtree());
+        query.filter = Some(crate::query::query_filter(update)?.copy_subtree());
         let mut columns = Vec::new();
         for assignment in crate::query::query_assignments(update) {
             let field = crate::query::assignment_target(assignment);

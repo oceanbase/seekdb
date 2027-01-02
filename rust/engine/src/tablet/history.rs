@@ -39,10 +39,6 @@ pub(crate) struct HistoryPlan {
 
 impl HistoryPlan {
     pub fn tablet(&self) -> TabletId { self.view.tablet }
-
-    pub fn input_bytes(&self) -> u64 {
-        self.view.tables[self.inputs.clone()].iter().map(|t| t.encoded_bytes()).sum()
-    }
 }
 
 // Size tiers are derived from existing references. Prefer the cheapest
@@ -306,7 +302,7 @@ impl TabletStore {
             selected.tables.iter().filter_map(|t| t.layout())
                 .max_by_key(|schema| schema.generation()).cloned()
         };
-        let mut writer = self.row_writer(tablet)?.with_layout(layout).map_err(Error::sstable)?;
+        let mut writer = self.layout_writer(tablet, layout)?;
         let mut removed = 0;
         writer.merge_ranges::<MergeError>(
             &selected.tables,
@@ -344,7 +340,7 @@ impl TabletStore {
         ).map_err(|err| err.0)?;
         let mut replacement = writer.finish().map_err(Error::sstable)?.map(PinnedTable::new).into_iter().collect::<Vec<_>>();
         if outcomes.values().any(|&outcome| outcome == Outcome::Active) {
-            let mut pending_writer = self.row_writer(tablet)?;
+            let mut pending_writer = self.pending_writer(tablet)?;
             let mut streams: Vec<_> = selected.tables.iter().filter(|table| table.has_pending()).map(|table|
                 table.pending_rows().filter_map(|row| match row {
                     Ok(row) => match row.version {

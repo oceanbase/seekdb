@@ -1,0 +1,34 @@
+--disable_query_log
+SET timezone='UTC';
+SELECT JSON_QUERY('1', '$x.type()' PASSING date '2020-01-01' AS x) AS d,
+       JSON_QUERY('1', '$x.type()' PASSING time '12:34' AS x) AS t,
+       JSON_QUERY('1', '$x.type()' PASSING timetz '12:34+00' AS x) AS tz,
+       JSON_QUERY('1', '$x.type()' PASSING timestamp '2020-01-01' AS x) AS ts,
+       JSON_QUERY('1', '$x.type()' PASSING timestamptz '2020-01-01+00' AS x) AS tstz,
+       JSON_QUERY('1', '$x.type()' PASSING '2020-01-01'::text AS x) AS s;
+SELECT JSON_QUERY('"12:30"', '$.datetime("HH24:MI") < $x' PASSING time '12:34' AS x) AS earlier;
+SELECT * FROM JSON_TABLE('["2001-01-01","2001-01-02"]', '$[*]' PASSING date '2001-01-01' AS x
+    COLUMNS (id FOR ORDINALITY, kind text PATH '$x.type()', valid boolean PATH '$.datetime("YYYY-MM-DD") == $x' ERROR ON ERROR));
+CREATE TABLE moments (id int PRIMARY KEY, doc jsonb);
+INSERT INTO moments VALUES (1, '"2020-01-01"'), (2, '"2020-01-03"');
+SELECT id, JSON_QUERY(doc, '$.datetime("YYYY-MM-DD") > $x' PASSING date '2020-01-01' AS x) AS later FROM moments ORDER BY id;
+CREATE INDEX moment_test ON moments (JSON_QUERY(doc, '$.datetime("YYYY-MM-DD") > $x' PASSING date '2020-01-01' AS x));
+--error 42P17
+CREATE INDEX moment_unknown ON moments (JSON_QUERY(doc, '$.datetime() > $x' PASSING date '2020-01-01' AS x));
+--error 42P17
+CREATE INDEX moment_mixed ON moments (JSON_QUERY(doc, '$.datetime("YYYY-MM-DD") > $x' PASSING timetz '12:34+00' AS x));
+--error 42P17
+CREATE INDEX moment_random ON moments (JSON_QUERY(doc, '$x' PASSING random() AS x));
+INSERT INTO moments VALUES (3, '"2020-01-04"');
+SET enable_seqscan=off;
+EXPLAIN (COSTS OFF) SELECT id FROM moments WHERE JSON_QUERY(doc, '$.datetime("YYYY-MM-DD") > $x' PASSING date '2020-01-01' AS x)='true'::jsonb ORDER BY id;
+SELECT id FROM moments WHERE JSON_QUERY(doc, '$.datetime("YYYY-MM-DD") > $x' PASSING date '2020-01-01' AS x)='true'::jsonb ORDER BY id;
+UPDATE moments SET doc = '"2019-12-01"' WHERE id=2;
+SELECT id FROM moments WHERE JSON_QUERY(doc, '$.datetime("YYYY-MM-DD") > $x' PASSING date '2020-01-01' AS x)='true'::jsonb ORDER BY id;
+RESET enable_seqscan;
+DROP TABLE moments;
+RESET timezone;
+SELECT JSON_QUERY('1', '$x' PASSING 1 AS x, 2 AS x) AS first_name,
+       JSON_QUERY('1', '$x' PASSING 'infinity'::date AS x) AS future,
+       JSON_QUERY('1', '$x' PASSING '-infinity'::timestamptz AS x) AS past,
+       JSON_QUERY('1', '$x.type()' PASSING 'infinity'::timestamp AS x) AS kind;

@@ -1,0 +1,179 @@
+--disable_query_log
+SELECT * FROM JSON_TABLE('[{"x":[1,2],"y":[]},{"x":[0],"y":[]},{"x":[2,3],"y":[4]}]', '$[*]' COLUMNS (
+ id FOR ORDINALITY, NESTED '$.x[*]?(@ >= 2)' COLUMNS (x int PATH '$', i FOR ORDINALITY),
+ NESTED '$.y[*]?(@ > 1)' COLUMNS (y int PATH '$'))) jt;
+SELECT * FROM JSON_TABLE('{"items":[{"price":1},{"price":5},{"price":4}]}',
+ '$.items[*]?(@.price > $min && @.price < $.items[1].price).price'
+ PASSING 1 AS min COLUMNS (n int PATH '$')) jt;
+SELECT * FROM JSON_TABLE('[[1,2],[],[3,4]]', '$[*]?(@ >= 2)'
+ COLUMNS (i FOR ORDINALITY, n int PATH '$')) jt;
+SELECT * FROM JSON_TABLE('[{"a":[0,1],"b":[2,3]},{"k":[4,5]}]', '$[*].*[*]?(@ > 0)'
+ COLUMNS (i FOR ORDINALITY, n int PATH '$')) jt;
+SELECT count(*) AS matches FROM JSON_TABLE('[{"a":1},{},{"a":2}]', 'strict $[*].a'
+ COLUMNS (n int PATH '$')) jt;
+--error 2203A
+SELECT * FROM JSON_TABLE('[{"a":1},{},{"a":2}]', 'strict $[*].a'
+ COLUMNS (n int PATH '$') ERROR ON ERROR) jt LIMIT 1;
+--error 42704
+SELECT * FROM JSON_TABLE('[{"a":1},{"a":2}]', '$[*]?(@.a == 1 || @.a == $missing)'
+ COLUMNS (n int PATH '$.a')) jt LIMIT 1;
+SELECT * FROM JSON_TABLE('[{"a":1}]', '$[*]?(@.a == 1 || @.a == $missing)'
+ COLUMNS (n int PATH '$.a')) jt;
+SELECT * FROM JSON_TABLE('[{"k":1,"z":[{"k":11,"a":[100,101]}]},{"k":2,"z":[{"k":22,"a":[200]}]}]',
+ '$[*]' COLUMNS (k int, NESTED '$.z[*]' COLUMNS (child int PATH '$.k',
+ NESTED '$.a[*]' COLUMNS (a int PATH '$')))) jt;
+SELECT * FROM JSON_TABLE('[{"x":[1,2]},{"x":[3,4]}]', '$[*]' COLUMNS (NESTED '$.x[1,0]' COLUMNS (n int PATH '$'))) jt;
+SELECT * FROM JSON_TABLE('{"items":[{"id":1},{"id":2}]}','$.items[*]' PASSING '{"id":55}'::jsonb AS other
+ COLUMNS (i int PATH '$.id', NESTED '$other' COLUMNS (j int PATH '$.id'))) jt;
+SELECT * FROM JSON_TABLE('[[1,2,3],[],4,{"x":5}]', '$[*][last,0 to last,1,1]'
+ COLUMNS(i FOR ORDINALITY, v jsonb FORMAT JSON PATH '$')) jt;
+SELECT v FROM jsonb_path_query('[7,8,9]', '$[last,2 to 0,0 to 1,1,0]') p(v);
+--error 42704
+SELECT * FROM JSON_TABLE('[7,8,9]', '$[0,$missing]'
+ COLUMNS(i FOR ORDINALITY, n int PATH '$')) jt LIMIT 1;
+SELECT * FROM JSON_TABLE('[3,1,2.00,2.000000000000000001,[4,1],null,"9",{},5]'::jsonb,
+ '$[0 to last, 1 to 4, 0]?(@ > 2.0)'
+ COLUMNS (i FOR ORDINALITY, n int PATH '$' DEFAULT -1 ON ERROR, v jsonb FORMAT JSON PATH '$')) jt;
+SELECT * FROM JSON_TABLE('[32767,32768,2147483648,"-12",9223372036854775808,null,"bad"]'::jsonb, '$[*]'
+ COLUMNS (i FOR ORDINALITY, s smallint PATH '$' DEFAULT -1 ON ERROR,
+ n int PATH '$' DEFAULT -2 ON ERROR, b bigint PATH '$' DEFAULT -3 ON ERROR)) jt;
+SELECT * FROM JSON_TABLE('[{"id":1,"a":{"v":2.00}},{"id":"-3","a":{"v":null}},{"a":[{"v":4},{"v":5}]},{"id":{}},{"a":{"v":"x"}}]'::jsonb, '$[*]'
+ COLUMNS (i FOR ORDINALITY, id int DEFAULT -1 ON EMPTY DEFAULT -2 ON ERROR,
+ n int PATH '$.a.v' DEFAULT -3 ON EMPTY DEFAULT -4 ON ERROR,
+ k jsonb FORMAT JSON PATH 'strict $.a.v' DEFAULT 'false' ON ERROR)) jt;
+SELECT * FROM JSON_TABLE('[{"a":[{"x":1},{"x":2}],"b":[{"y":"a"}]},{"a":[]},{"b":[{"y":"b"}]},{"a":{"x":3}}]'::jsonb, '$[*]'
+ COLUMNS (i FOR ORDINALITY, NESTED '$.a[*]' COLUMNS (j FOR ORDINALITY, x int),
+ NESTED '$.b[*]' COLUMNS (y text))) jt;
+--error 22023
+SELECT * FROM jsonb_path_query('{"items":[1,2]}', '$.items[*]', '[]', true) AS p(v);
+--error 22023
+SELECT * FROM jsonb_path_query('{"items":[1,2]}', '$.items[*]', '42', false) AS p(v);
+SELECT * FROM jsonb_path_query('{"items":[1,2]}', '$.items[*]', '{"items":[9]}', true) AS p(v);
+SELECT * FROM jsonb_path_query('{"items":[1,2]}', '$v[*]', '{"v":[3,4]}', true) AS p(v);
+SELECT JSON_VALUE('{"v":1}', '$.v' PASSING 2 AS v RETURNING int) AS doc, JSON_VALUE('{"v":1}', '$v' PASSING 2 AS v RETURNING int) AS var;
+SELECT * FROM JSON_TABLE(
+ '[{"a":[{"x":[1,2]},{"x":[]}],"b":[{"y":[3]}]},{"a":[],"b":[]},{"a":[{"x":4}],"b":[{"y":["5",32768,null]}]}]',
+ '$[*]' COLUMNS (
+   parent FOR ORDINALITY,
+   NESTED '$.a[*]' COLUMNS (a FOR ORDINALITY, NESTED '$.x[*]' COLUMNS (x int PATH '$')),
+   NESTED '$.b[*]' COLUMNS (b FOR ORDINALITY, NESTED '$.y[*]' COLUMNS (y smallint PATH '$'))
+ )) jt;
+SELECT * FROM JSON_TABLE(
+ '[{"id":1,"v":[-2147483648,2147483647]},{"id":-2,"v":[2.0,"+7",2147483648]},{"id":3,"v":[]}]',
+ '$[*]' COLUMNS (id bigint, NESTED 'strict $.v[*]' COLUMNS (n int PATH '$'))) jt;
+SELECT * FROM JSON_TABLE(
+ '[{"id":1,"v":[{"a":[1,2]},{"a":[]},{"a":[3]}]},{"id":2,"v":[]},{"id":3,"v":[{}]},{"id":4,"v":[{"a":[4]}]}]',
+ '$[*]' COLUMNS (id int, NESTED '$.v[*]' COLUMNS (j FOR ORDINALITY,
+    NESTED '$.a[*]?(@ >= 2)' COLUMNS (k FOR ORDINALITY, x int PATH '$')))) jt;
+SELECT * FROM JSON_TABLE(
+ '[{"id":1,"a":[{"b":[1,2]}],"c":[4]},{"id":2,"a":[{"b":[]}],"c":[5]},{"id":3,"a":[],"c":[]}]',
+ 'strict $[*]' COLUMNS (id int, NESTED '$.a[*]' COLUMNS (j FOR ORDINALITY,
+    NESTED '$.b[*]' COLUMNS (k FOR ORDINALITY, x int PATH '$')),
+    NESTED '$.c[*]' COLUMNS (y int PATH '$')) ERROR ON ERROR) jt;
+SELECT * FROM JSON_TABLE(
+ '[{"订单":{"":{"id":9,"行":[{"单价":{"n":12}},{"单价":{"n":"13"}},{}]}}},
+   {"订单":{"":{"id":10,"行":[]}}},
+   {"订单":[{"":{"id":11,"行":[{"单价":{"n":15}}]}}]},
+   {"订单":{"":{"id":12,"行":{"单价":{"n":16}}}}}, {}]',
+ '$[*]' COLUMNS (i FOR ORDINALITY, id int PATH '$."订单"."".id',
+    NESTED '$."订单".""."行"[*]' COLUMNS (j FOR ORDINALITY, price int PATH 'strict $."单价".n'))) jt;
+CREATE TEMP TABLE jt_batches (k int, doc jsonb);
+INSERT INTO jt_batches SELECT 1, jsonb_agg(jsonb_build_object('id', i, 'a', jsonb_build_array(i, -i)) ORDER BY i)
+FROM generate_series(1, 65) s(i);
+INSERT INTO jt_batches VALUES (2, '[]'), (3, '[{"id":4,"a":[]},{"id":5,"a":["x",8]}]');
+SELECT count(*) AS rows_seen, count(n) AS numbers, sum(k + id + n) AS total, sum(i + j) AS ords
+FROM jt_batches s, LATERAL JSON_TABLE(s.doc, '$[*]' COLUMNS (i FOR ORDINALITY, id int,
+ NESTED '$.a[*]' COLUMNS (j FOR ORDINALITY, n int PATH '$'))) jt;
+SELECT k, count(*) AS rows_seen, sum(id) AS ids, sum(n) AS numbers
+FROM jt_batches s LEFT JOIN LATERAL JSON_TABLE(s.doc, '$[*]' COLUMNS (id int,
+ NESTED '$.a[*]' COLUMNS (n int PATH '$'))) jt ON n > 32 GROUP BY k ORDER BY k;
+SELECT k, i, id + n AS value FROM jt_batches s,
+ LATERAL JSON_TABLE(s.doc, '$[*]' COLUMNS (i FOR ORDINALITY, id int,
+ NESTED '$.a[*]' COLUMNS (n int PATH '$'))) jt WHERE k = 1 LIMIT 4 OFFSET 63;
+DROP TABLE jt_batches;
+CREATE TEMP TABLE jt_counts (doc jsonb);
+INSERT INTO jt_counts SELECT jsonb_agg(jsonb_build_object('id', i, 'v', jsonb_build_array(i, i)) ORDER BY i)
+ FROM generate_series(1, 1031) s(i);
+INSERT INTO jt_counts VALUES (NULL), ('[]'), ('[{"id":2,"v":[]},{"id":3,"v":[1,"bad"]}]');
+SELECT count(*) AS matches FROM jt_counts s, LATERAL jsonb_path_query(s.doc, '$[*]?(@.id >= 2)') p(v);
+SELECT count(*) AS matches FROM jt_counts s, LATERAL JSON_TABLE(s.doc, '$[*]'
+ COLUMNS (id int, NESTED '$.v[*]' COLUMNS (n int PATH '$'))) jt;
+SELECT count(*) AS matches FROM jt_counts s, LATERAL jsonb_path_query(s.doc, '$[*]?(@.id > 2000)') p(v);
+SELECT count(*) AS matches FROM jt_counts s, LATERAL jsonb_path_query(s.doc, '$[*].missing') p(v);
+SELECT count(*) AS matches FROM jt_counts s, LATERAL jsonb_path_query(s.doc, '$[*]') p(v) WHERE v->>'id' = '2';
+--error 22P02
+SELECT count(*) AS matches FROM jt_counts s, LATERAL JSON_TABLE(s.doc, '$[*]'
+ COLUMNS (id int, NESTED '$.v[*]' COLUMNS (n int PATH '$' ERROR ON ERROR))) jt;
+DROP TABLE jt_counts;
+SELECT * FROM JSON_TABLE(
+ '[{"a":[1]},{"a":[]},{"a":[2,3]},{"a":[null]},{"a":4},{},{"a":["bad"]},{"a":[5]}]',
+ '$[*]' COLUMNS(i FOR ORDINALITY, NESTED '$.a[*]' COLUMNS(j FOR ORDINALITY, n int PATH '$'))) jt;
+SELECT * FROM JSON_TABLE(
+ '[{"a":[{"b":[1]},{"b":[]}],"c":[{"d":[2]}]},{"a":[{}],"c":[]},{"c":[{"d":[3]}]}]',
+ '$[*]' COLUMNS(i FOR ORDINALITY,
+   NESTED '$.a[*]' COLUMNS(j FOR ORDINALITY, NESTED '$.b[*]' COLUMNS(n int PATH '$')),
+   NESTED '$.c[*]' COLUMNS(k FOR ORDINALITY, NESTED '$.d[*]' COLUMNS(m int PATH '$')))) jt;
+CREATE TEMP TABLE jt_project (k int, doc jsonb);
+INSERT INTO jt_project SELECT 10, jsonb_agg(jsonb_build_object('n', i, 's', repeat('x', i)) ORDER BY i)
+ FROM generate_series(1, 129) t(i);
+INSERT INTO jt_project VALUES (2, '[]'), (7, '[{"n":-2,"s":"a"}, {"n":null}, {"n":5,"s":"bbb"}]');
+SELECT count(*) AS rows_seen, sum(k + n) AS total, sum(n + n) AS doubled,
+ sum(length(s)) AS bytes_seen, max(k - n) AS largest
+ FROM jt_project t, LATERAL JSON_TABLE(t.doc, '$[*]' COLUMNS(n int, s text)) jt;
+SELECT count(k + n) AS rows_seen, sum(k + n) AS total, max(k - n) AS largest
+ FROM jt_project t, LATERAL JSON_TABLE(t.doc, '$[*]?(@.n > 1000)' COLUMNS(n int)) jt;
+--error 22012
+SELECT sum(100 / (n - 65)) FROM jt_project t,
+ LATERAL JSON_TABLE(t.doc, '$[*]' COLUMNS(n int)) jt;
+SELECT sum(n + k) AS total FROM jt_project t, LATERAL JSON_TABLE(t.doc, '$[*]' COLUMNS(n int)) jt;
+DROP TABLE jt_project;
+CREATE TEMP TABLE jt_forward(k int, doc jsonb);
+INSERT INTO jt_forward VALUES (100, '[]'), (31, '[{"a":2,"b":5},{"a":-3,"b":-9}]'),
+ (18, '[]'), (40, '[{"a":3},{"b":2},{"a":7,"b":14}]');
+SELECT sum(a) AS suma, sum(b) AS sumb FROM jt_forward s,
+ LATERAL JSON_TABLE(s.doc, '$[*]' COLUMNS (a int, b int)) jt;
+SELECT sum(b) AS sumb, sum(a) AS suma FROM jt_forward s,
+ LATERAL JSON_TABLE(s.doc, '$[*]' COLUMNS (a int, b int)) jt;
+SELECT sum(k) AS sumk, sum(b) AS sumb FROM jt_forward s,
+ LATERAL JSON_TABLE(s.doc, '$[*]' COLUMNS (a int, b int)) jt;
+SELECT sum(a) AS suma, max(a) AS maxa FROM jt_forward s,
+ LATERAL JSON_TABLE(s.doc, '$[*]' COLUMNS (a int, b int)) jt;
+DROP TABLE jt_forward;
+CREATE TEMP TABLE jt_cursor (doc jsonb);
+INSERT INTO jt_cursor SELECT jsonb_agg(jsonb_build_object(
+ 'id', i, 'v', jsonb_build_array(jsonb_build_object('a', i, 'b', i % 2 = 0, 't', 'x' || i))) ORDER BY i)
+ FROM generate_series(1, 65) s(i);
+INSERT INTO jt_cursor VALUES ('[{"id":66,"v":[]},{"id":67,"v":[{"a":null,"b":true,"t":"a\\b"},{"b":false,"t":"世界"},{"a":"7","t":true},{"a":[9],"t":4}]}]');
+SELECT count(*) AS rows_seen, sum(i + j) AS positions, sum(id + a) AS total,
+ count(b) AS bools, sum(length(t)) AS chars, count(a) AS vals,
+ count(*) FILTER (WHERE present) AS found
+ FROM jt_cursor s, LATERAL JSON_TABLE(s.doc, '$[*]' COLUMNS(i FOR ORDINALITY, id int,
+ NESTED '$.v[*]' COLUMNS(j FOR ORDINALITY, a int, b boolean, t text, present boolean EXISTS PATH '$.a'))) jt;
+SELECT i, j, a, t, present FROM jt_cursor s, LATERAL JSON_TABLE(s.doc, '$[*]'
+ COLUMNS(i FOR ORDINALITY, NESTED '$.v[*]' COLUMNS(j FOR ORDINALITY, a int,
+ t text, present boolean EXISTS PATH '$.a'))) jt LIMIT 7 OFFSET 63;
+DROP TABLE jt_cursor;
+SELECT * FROM JSON_TABLE('[{"a":1},{"z":2},{"a":null},{"a":[1,2]},[{"a":3}]]', '$[*]'
+ COLUMNS(i FOR ORDINALITY, a int DEFAULT 42 ON EMPTY, b boolean EXISTS PATH 'strict $.a' UNKNOWN ON ERROR,
+ c boolean EXISTS PATH '$.a', d text PATH '$.a')) jt;
+-- One root row per non-null document. A later column can require coercion
+-- after an earlier column already matched. Do not emit a partial row.
+CREATE TEMP TABLE jt_root(id int, doc jsonb);
+INSERT INTO jt_root VALUES (1,'{"n":1,"b":true,"s":"hi"}'),(2,'{"n":2,"b":"true","s":1}'),
+ (3,'{}'),(4,NULL),(5,'[{"n":4}]'),(6,'{"n":"5","b":false}'),(7,'{"n":null,"b":true}'),
+ (8,'{"n":8,"b":null}'),(9,'null'),(10,'{"n":-73,"s":"hello"}'),(11,'7'),(12,'{"n":32,"s":"ok","b":true}');
+SELECT id,n,b,s,has_n FROM jt_root r, LATERAL JSON_TABLE(r.doc,'$'
+ COLUMNS(n int, b boolean, s text, has_n boolean EXISTS PATH '$.n')) jt ORDER BY id;
+SELECT sum(n) AS total FROM jt_root r, LATERAL JSON_TABLE(r.doc,'$' COLUMNS(n int)) jt;
+SELECT count(*) AS rows_seen FROM jt_root r, LATERAL JSON_TABLE(r.doc,'$' COLUMNS(n int)) jt;
+SELECT sum(n+m) AS doubled FROM jt_root r, LATERAL JSON_TABLE(r.doc,'$' COLUMNS(n int, m int PATH '$.n')) jt;
+DROP TABLE jt_root;
+-- A full batch of SQL NULLs has no matches. Later documents must still
+-- reach the aggregate, including a conversion in its second column.
+CREATE TEMP TABLE root_batch(id int, doc jsonb);
+INSERT INTO root_batch SELECT i,NULL::jsonb FROM generate_series(1,256) s(i);
+INSERT INTO root_batch VALUES (257,'{"n":42,"m":8}'),(258,'{"n":50,"m":"3"}'),
+ (259,'{"n":1,"m":9}'),(260,'[{"n":3,"m":4}]');
+SELECT sum(n) AS sn,sum(m) AS sm FROM root_batch r,
+ LATERAL JSON_TABLE(r.doc,'$' COLUMNS(n int, m int)) t;
+DROP TABLE root_batch;

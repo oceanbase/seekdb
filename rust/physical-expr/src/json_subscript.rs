@@ -40,6 +40,19 @@ pub(super) fn read(document: &ScalarValue, index: &ScalarValue) -> Result<Scalar
     if index.is_null() {
         return Ok(ScalarValue::NULL);
     }
+    if let Some(data) = document.packed_json(sql_types::Oid::JSONB) {
+        let name = key(index)?;
+        let node = json::postgres::jsonb::Node::root(data)
+            .and_then(|root| root.at(&name))
+            .map_err(|_| Error::InvalidText)?;
+        return match node {
+            Some(value) => Ok(ScalarValue::from_json_storage(
+                sql_types::Oid::JSONB,
+                value.to_bytes(),
+            )?),
+            None => Ok(ScalarValue::NULL),
+        };
+    }
     let Some(raw) = text(document)? else {
         return Ok(ScalarValue::NULL);
     };

@@ -15,9 +15,189 @@
 //! The consumer owns the demand and the buffer. A large demand does not
 //! reserve memory until rows arrive, including for a point lookup that misses.
 
-use super::{product, ExecContext, Pull, ReadInterruption, Row};
+use super::{Error, ExecContext, Pull, ReadInterruption, Row, Run};
 use sql_types::RowLayout;
 use std::num::NonZeroUsize;
+
+/// An absent destination requests the cardinality of the next batch only.
+/// The producer still obeys demand and applies all visibility and filter checks.
+pub(super) type Stream<'a, E> =
+    dyn FnMut(NonZeroUsize, Option<&mut Vec<Row>>) -> Result<Option<NonZeroUsize>, E> + 'a;
+
+pub(super) fn drain<E: From<Error>>(source: &mut Stream<'_, E>) -> Result<i64, E> {
+    let mut count = 0i64;
+    while let Some(size) = source(NonZeroUsize::new(1024).unwrap(), None)? {
+        count = count
+            .checked_add(size.get() as i64)
+            .ok_or(Error::IntegerDomainOutOfRange)?;
+    }
+    Ok(count)
+}
+
+pub(super) fn count<E: From<Error>>(
+    source: &mut Stream<'_, E>,
+    run: &mut Run<'_, E>,
+) -> Result<(), E> {
+    let mut pending = true;
+    run(&mut |_| {
+        if !std::mem::take(&mut pending) {
+            return Ok(None);
+        }
+        Ok(Some(vec![vec![values::ScalarValue::bigint(drain(
+            source,
+        )?)]]))
+    })
+}
+
+pub(super) type FlatPull<'a, E> = dyn FnMut(&mut Row) -> Result<Option<NonZeroUsize>, E> + 'a;
+
+/// Pull selected columns into a dense batch before evaluating expressions.
+/// Preserve the ordinary scan's order of read errors and projection diagnostics.
+pub(super) fn projected_scan<R: super::StatementReader>(
+    ctx: &super::Context<'_, R>,
+    scan: &super::Operator<R::Table, R::Index>,
+    storage: &R::Storage,
+    bounds: Option<super::ScanBounds<'_>>,
+    slots: &[usize],
+    projection: &physical_plan::Projection,
+    consume: &mut impl FnMut(&mut FlatPull<'_, R::Error>) -> Result<(), R::Error>,
+) -> Result<(), R::Error> {
+    use super::{Cursor, Invocation, ProjectionExt};
+    use crate::operator::projection::append_projection;
+    use values::ScalarValue;
+
+    let layout = R::layout(storage);
+    if slots.is_empty() || slots.iter().any(|&slot| slot >= layout.len()) {
+        return Err(Error::MissingInput.into());
+    }
+    let control = ctx.control;
+    let mut sample = control.metrics.map(|m| Invocation::new(m, scan));
+    let mut cursor = None;
+    let workspace = projection.workspace();
+    let integer = match projection {
+        physical_plan::Projection::Expressions { items, .. } => match items.as_slice() {
+            [physical_plan::ProjectionItem::Compute { expr, .. }] => expr.json_integer(),
+            _ => None,
+        },
+        _ => None,
+    };
+    let mut columns = Vec::new();
+    let mut scratch = ctx.memory.reserve();
+    consume(&mut |out| {
+        let mut read = || {
+            let Some(bounds) = bounds else {
+                return Ok::<_, R::Error>(None);
+            };
+            let cursor = match &mut cursor {
+                Some(cursor) => cursor,
+                None => cursor.insert(match control.metrics {
+                    Some(m) => ctx
+                        .reader
+                        .measured_scan(storage, bounds, m.scan_owner(scan))?,
+                    None => ctx.reader.scan(storage, bounds)?,
+                }),
+            };
+            let mut direct = integer.as_ref().filter(|_| control.metrics.is_none());
+            let start = out.len();
+            let count = cursor.visit_batch(
+                layout,
+                super::INPUT_BATCH.get(),
+                direct.and_then(|p| p.borrow_slots()),
+                || control.check().map_err(Into::into),
+                |input| {
+                    let row = match input {
+                        values::BatchRow::Json(fields) => {
+                            if let Some(integer) = direct {
+                                ctx.eval.check_iteration(out.len() - start)?;
+                                if let Some(value) = integer.borrowed(fields, ctx.eval)? {
+                                    out.push(value);
+                                    return Ok(true);
+                                }
+                            }
+                            return Ok(false);
+                        }
+                        values::BatchRow::Decoded(row) => row,
+                    };
+                    // Consume a projected JSON scalar while the source is
+                    // borrowed. After a miss, defer the remaining expressions
+                    // together so that a later row cannot overtake the miss.
+                    if let Some(integer) = direct {
+                        ctx.eval.check_iteration(out.len() - start)?;
+                        if let Some(value) = integer.project(|slot| row.get(slot), ctx.eval)? {
+                            out.push(value);
+                            return Ok(true);
+                        }
+                        direct = None;
+                    }
+                    for &slot in slots {
+                        columns.push(std::mem::replace(&mut row[slot], ScalarValue::NULL));
+                    }
+                    Ok(true)
+                },
+            )?;
+            Ok(NonZeroUsize::new(count))
+        };
+        let count = match &mut sample {
+            Some(sample) => sample.pull(read, |n| n.get()),
+            None => read(),
+        }?;
+        for (index, row) in columns.chunks_exact(slots.len()).enumerate() {
+            ctx.eval.check_iteration(index)?;
+            if let Some(integer) = &integer {
+                if let Some(value) = integer.project(|slot| slots.binary_search(&slot).ok().map(|i| &row[i]), ctx.eval)? {
+                    out.push(value);
+                    continue;
+                }
+            }
+            append_projection(
+                projection,
+                |slot| {
+                    slots
+                        .binary_search(&slot)
+                        .map(|i| &row[i])
+                        .map_err(|_| Error::MissingInput)
+                },
+                ctx.inputs.parameters,
+                ctx.eval,
+                &workspace,
+                out,
+            )?;
+        }
+        scratch.recycle(&mut columns)?;
+        Ok(count)
+    })
+}
+
+/// Both JSON_TABLE and projected heap scans supply contiguous aggregate inputs.
+pub(super) fn aggregate<R: super::StatementReader>(
+    ctx: &super::Context<'_, R>,
+    node: &super::Operator<R::Table, R::Index>,
+    layout: &RowLayout,
+    expressions: &[physical_plan::AggregateExpr],
+    pull: &mut FlatPull<'_, R::Error>,
+    run: &mut Run<'_, R::Error>,
+) -> Result<(), R::Error> {
+    let mut sample = ctx.control.metrics.map(|m| super::Invocation::new(m, node));
+    let mut pending = true;
+    run(&mut |_| {
+        if !std::mem::take(&mut pending) {
+            return Ok(None);
+        }
+        let row = crate::operator::groups::aggregate_flat(
+            |slots| match &mut sample {
+                Some(sample) => sample.pull(|| pull(slots), |n| n.get()),
+                None => pull(slots),
+            },
+            layout,
+            expressions,
+            ctx.inputs.parameters,
+            ctx.eval,
+            &|| ctx.control.check().map_err(R::Error::from),
+            ctx.memory,
+        )?;
+        Ok(Some(vec![row]))
+    })
+}
 
 pub struct RowBatch {
     rows: Vec<Row>,
@@ -71,7 +251,7 @@ impl RowBatch {
 enum Source<'a, E> {
     Rows(&'a mut Pull<'a, E>),
     Product {
-        pull: &'a mut product::Stream<'a, E>,
+        pull: &'a mut Stream<'a, E>,
         first_pass: Option<usize>,
     },
 }
@@ -100,14 +280,17 @@ impl<'a, E: From<ReadInterruption>> QueryBatches<'a, E> {
 
     pub(super) fn product(
         layout: &'a RowLayout,
-        root: &'a mut product::Stream<'a, E>,
+        root: &'a mut Stream<'a, E>,
         control: ExecContext<'a>,
         ordered: bool,
         first_pass: Option<usize>,
     ) -> Self {
         Self {
             layout,
-            root: Some(Source::Product { pull: root, first_pass }),
+            root: Some(Source::Product {
+                pull: root,
+                first_pass,
+            }),
             control,
             ordered,
         }
@@ -120,7 +303,7 @@ impl<'a, E: From<ReadInterruption>> QueryBatches<'a, E> {
         E: From<physical_expr::Error>,
     {
         if let Some(Source::Product { pull, .. }) = &mut self.root {
-            product::drain(pull)?;
+            drain(pull)?;
         } else {
             while self.next_batch(max_rows)?.is_some() {}
         }
@@ -134,7 +317,14 @@ impl<'a, E: From<ReadInterruption>> QueryBatches<'a, E> {
     /// The first pass validates the saved rows on demand. Later pulls may
     /// batch those rows without advancing the outer input more than once.
     pub fn can_batch_replay(&self) -> bool {
-        !self.ordered && matches!(self.root, Some(Source::Product { first_pass: Some(0), .. }))
+        !self.ordered
+            && matches!(
+                self.root,
+                Some(Source::Product {
+                    first_pass: Some(0),
+                    ..
+                })
+            )
     }
 
     /// A closed stream always yields an empty batch, even after cancellation.

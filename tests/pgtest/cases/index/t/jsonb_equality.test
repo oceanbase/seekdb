@@ -1,0 +1,22 @@
+--disable_query_log
+CREATE TABLE jobs (id int PRIMARY KEY, doc jsonb);
+INSERT INTO jobs VALUES (1,'{"a":1.000}'),(2,'{"a":1}'),(3,'{"a":null}'),(4,'null'),(5,'{}'),(6,NULL);
+SELECT id FROM jobs WHERE doc->'a'='1'::jsonb ORDER BY id;
+CREATE INDEX job_doc ON jobs(doc);
+CREATE INDEX job_field ON jobs((doc->'a'));
+SET enable_seqscan=off;
+EXPLAIN (COSTS OFF) SELECT id FROM jobs WHERE doc='{"a":1.00}'::jsonb ORDER BY id;
+EXPLAIN (COSTS OFF) SELECT id FROM jobs WHERE doc->'a'='1'::jsonb ORDER BY id;
+SELECT id FROM jobs WHERE doc='{"a":1.00}'::jsonb ORDER BY id;
+SELECT id FROM jobs WHERE '{"a":1.00}'::jsonb=doc ORDER BY id;
+SELECT id FROM jobs WHERE doc->'a'='1'::jsonb ORDER BY id;
+SELECT id FROM jobs WHERE doc->'a'='null'::jsonb ORDER BY id;
+SELECT id FROM jobs WHERE doc='null'::jsonb ORDER BY id;
+BEGIN;
+UPDATE jobs SET doc='{"a":2}' WHERE id=2;
+DELETE FROM jobs WHERE id=1;
+SELECT id FROM jobs WHERE doc->'a'='1'::jsonb ORDER BY id;
+ROLLBACK;
+SELECT id FROM jobs WHERE doc->'a'='1'::jsonb ORDER BY id;
+DROP TABLE jobs;
+RESET enable_seqscan;

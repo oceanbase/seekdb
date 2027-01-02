@@ -129,11 +129,36 @@ impl StorageEngine {
     }
 }
 
+// Unique indexes need a lookup before each append. Posting keys already
+// include a distinct row locator, so pay for ordering only at the run boundary.
+enum Run {
+    Unique(BTreeMap<Vec<u8>, Vec<u8>>),
+    Ordinary(Vec<(Vec<u8>, Vec<u8>)>),
+}
+
+impl Run {
+    fn encode(&mut self, payload: &mut Vec<u8>) {
+        match self {
+            Self::Unique(rows) => {
+                for (key, value) in std::mem::take(rows) {
+                    backfill_log::encode_row(payload, &key, &value);
+                }
+            }
+            Self::Ordinary(rows) => {
+                rows.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+                for (key, value) in rows.drain(..) {
+                    backfill_log::encode_row(payload, &key, &value);
+                }
+            }
+        }
+    }
+}
+
 pub(crate) struct IndexRuns<'a> {
     storage: &'a StorageEngine,
     tx: &'a Transaction,
     base: Baseline,
-    rows: BTreeMap<Vec<u8>, Vec<u8>>,
+    rows: Run,
     bytes: usize,
     previous: Option<super::PhysicalTablet>,
 }
@@ -143,10 +168,11 @@ impl<'a> IndexRuns<'a> {
         storage: &'a StorageEngine,
         tx: &'a Transaction,
         tablet: TabletId,
+        unique: bool,
     ) -> Result<Self, Error> {
         storage.tablets.commit_storage_effect(
             &storage.engine,
-            tx.statement_deadline(),
+            tx.deadline(),
             StorageEffect {
                 kind: effects::START_BACKFILL,
                 payload: &tablet.0.to_be_bytes(),
@@ -159,7 +185,7 @@ impl<'a> IndexRuns<'a> {
             storage,
             tx,
             base: Baseline { tablet, version },
-            rows: BTreeMap::new(),
+            rows: if unique { Run::Unique(BTreeMap::new()) } else { Run::Ordinary(Vec::new()) },
             bytes: 0,
             previous: None,
         })
@@ -169,50 +195,74 @@ impl<'a> IndexRuns<'a> {
         self.base.version.get()
     }
 
-    pub(crate) fn append(&mut self, key: &[u8], value: &[u8], unique: bool) -> Result<(), Error> {
+    // A run has its own durable commit. Giving that transaction the SQL
+    // statement timeout turns a recoverable cancellation into a fatal session
+    // timeout. Poll the owner outside the atomic publication instead.
+    pub(crate) fn check_timeout(&self) -> Result<(), Error> {
+        if let Some(end) = self.tx.statement_deadline() {
+            if std::time::Instant::now() >= end {
+                return Err(Error::transaction(error::transaction::Failure::StatementTimedOut.into()));
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn append(&mut self, entry: storage_row::IndexRow, primary: &[u8]) -> Result<(), Error> {
+        let storage_row::IndexRow { key, value } = entry;
+        let value = value.unwrap_or_else(|| primary.to_vec());
         let len = 8 + key.len() + value.len();
         let limit = backfill_log::MAX_BYTES - self.base.encode().len();
-        if key.is_empty() || !backfill_log::valid_lengths(key, value) || len > limit {
+        if key.is_empty() || !backfill_log::valid_lengths(&key, &value) || len > limit {
             return Err(Error::InvalidExport);
         }
         if self.bytes + len > limit {
             self.flush(false)?;
         }
-        if unique
-            && (self.rows.contains_key(key)
-                || self
-                    .previous
-                    .as_ref()
-                    .map(|view| view.baseline_value(key, self.base.version))
-                    .transpose()?
-                    .flatten()
-                    .is_some())
-        {
-            return Err(Error::transaction(
-                error::transaction::Failure::DuplicateKey { row: 0 }.into(),
-            ));
+        match &mut self.rows {
+            Run::Unique(rows) => {
+                if rows.contains_key(&key)
+                    || self.previous.as_ref()
+                        .map(|view| view.baseline_value(&key, self.base.version))
+                        .transpose()?.flatten().is_some()
+                {
+                    return Err(Error::transaction(
+                        error::transaction::Failure::DuplicateKey { row: 0 }.into(),
+                    ));
+                }
+                rows.insert(key, value);
+            }
+            Run::Ordinary(rows) => rows.push((key, value)),
         }
-        self.rows.insert(key.to_vec(), value.to_vec());
         self.bytes += len;
         Ok(())
     }
 
     fn flush(&mut self, last: bool) -> Result<(), Error> {
+        self.check_timeout()?;
         let mut payload = self.base.encode().to_vec();
         payload.reserve(self.bytes);
-        for (key, value) in std::mem::take(&mut self.rows) {
-            backfill_log::encode_row(&mut payload, &key, &value);
-        }
+        self.rows.encode(&mut payload);
+        // Publish the original bytes directly. Only replay has to inflate the run.
+        let (header, rows) = payload.split_at(self.base.encode().len());
+        let logged = storage::sstable::run::pack(header, rows);
         self.previous = None;
-        self.storage.tablets.commit_storage_effect(
+        // A single snapshot emits each primary key once. Non-unique entries
+        // include that locator and inverted terms are deduplicated per row.
+        // For unique keys append() checked all prior runs before staging.
+        let tablets = &self.storage.tablets;
+        tablets.commit_effect_with(
             &self.storage.engine,
-            self.tx.statement_deadline(),
+            self.tx.deadline(),
             StorageEffect {
                 kind: if last { effects::COMPLETE_BACKFILL } else { effects::STAGE_BACKFILL },
-                payload: &payload,
+                payload: logged.as_deref().unwrap_or(&payload),
             },
+            |commit| tablets.apply_backfill_record(
+                &payload, commit.version(), last, super::publication::RunSource::Builder,
+            ),
         )?;
-        if !last {
+        self.check_timeout()?;
+        if !last && matches!(self.rows, Run::Unique(_)) {
             self.previous = Some(self.storage.tablets.pin(self.base.tablet)?);
         }
         self.bytes = 0;

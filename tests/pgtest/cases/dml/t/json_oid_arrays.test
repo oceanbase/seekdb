@@ -1,0 +1,7 @@
+--disable_query_log
+SELECT ARRAY[-1,0,1,-2147483648,NULL]::int4[]::oid[] AS o, ARRAY[4294967295,2147483648,1,NULL]::oid[]::int4[] AS i;
+SELECT '[0:2]={-1,NULL,2}'::int4[]::oid[] AS o, '[0:2]={4294967295,NULL,2}'::oid[]::int4[] AS i;
+SELECT '{{1,-2},{-3,4}}'::int4[]::oid[] AS o, '{{1,4294967294},{4294967293,4}}'::oid[]::int4[] AS i;
+SELECT * FROM JSON_TABLE(jsonb '{"d1": "foo"}', '$' COLUMNS (js1 oid[] PATH '$.d2' DEFAULT '{1}'::int[]::oid[] ON EMPTY));
+--error 42804
+SELECT JSON_QUERY('"a"', '$.a' RETURNING int[] DEFAULT (SELECT '{1}')::oid[]::int[] ON ERROR);

@@ -1,0 +1,8 @@
+elements	kind
+[1, 2, 4]	jsonb
+all_items	items
+[1, 2, null]	[1, 2]
+docs
+[{"a":1}]
+numbers
+[1, 2]

@@ -1,0 +1,129 @@
+--disable_query_log
+-- Equal scalar values in different members, wildcard paths and a change of member within a transaction.
+CREATE TABLE field_docs(id int PRIMARY KEY, doc jsonb);
+INSERT INTO field_docs VALUES
+ (1,'{"x":7,"y":0}'),(2,'{"x":0,"y":7}'),(3,'{"x":[[7,7]],"y":7}'),
+ (4,'{"a":{"x":7}}'),(5,'{"x":[{"b":7}]}'),(6,'[{"x":7}]'),(7,'[7]'),
+ (8,'7'),(9,'{"x":null,"y":true}'),(10,'{"y":null,"x":true}'),(11,'{"x":"7","y":7}'),
+ (12,'{"x":7.000,"y":[0,7]}'),(13,'{"x":70}'),(14,'{"x":7,"x":8}');
+CREATE INDEX ix_field ON field_docs USING gin(doc jsonb_ops);
+SET enable_seqscan=off;
+SELECT id FROM field_docs WHERE doc @@ '$.x == 7' ORDER BY id;
+SELECT id FROM field_docs WHERE doc @@ '$.* == 7' ORDER BY id;
+SELECT id FROM field_docs WHERE doc @@ '$.** == 7' ORDER BY id;
+SELECT id FROM field_docs WHERE doc @? '$.**.x ? (@ == 7)' ORDER BY id;
+SELECT id FROM field_docs WHERE doc @? '$.x.** ? (@ == 7)' ORDER BY id;
+SELECT id FROM field_docs WHERE doc @? '$.x[*][*] ? (@ == 7)' ORDER BY id;
+SELECT id FROM field_docs WHERE doc @@ '$.x == null || $.y == true' ORDER BY id;
+SELECT id FROM field_docs WHERE doc @> '{"x":[[7]]}' ORDER BY id;
+SELECT id FROM field_docs WHERE doc @> '7' ORDER BY id;
+BEGIN;
+UPDATE field_docs SET doc='{"x":7,"y":0}' WHERE id=2;
+UPDATE field_docs SET doc='{"x":0,"y":7}' WHERE id=1;
+SELECT id FROM field_docs WHERE doc @@ '$.x == 7' ORDER BY id;
+ROLLBACK;
+SELECT id FROM field_docs WHERE doc @@ '$.x == 7' ORDER BY id;
+-- f45271 and f6756 are the two inclusive fingerprint bounds.
+-- f24582 collides with id. Its posting still needs a heap recheck.
+INSERT INTO field_docs VALUES
+ (15,'{"f45271":19}'), (16,'{"f6756":19}'),
+ (17,'{"id":0,"f24582":19}'), (18,'{"id":19,"f24582":0}');
+SELECT id FROM field_docs WHERE doc @@ '$.* == 19' ORDER BY id;
+SELECT id FROM field_docs WHERE doc @@ '$.id == 19' ORDER BY id;
+SELECT id FROM field_docs WHERE doc @> '{"id":19}' ORDER BY id;
+DROP TABLE field_docs;
+-- A stable posting key can change from an exact object match to a
+-- fingerprint collision or array match, including across a savepoint.
+CREATE TABLE covered_docs(id bigint PRIMARY KEY, doc jsonb);
+INSERT INTO covered_docs VALUES
+ (-1, '{"id":19.00,"keep":42}'), (0, '{"f24582":19}'),
+ (1, '{"id":19,"f24582":19}'), (2, '{"nested":{"id":19}}'),
+ (3, '{"id":[19]}'), (4, '{"id":19,"keep":23}'), (5, NULL);
+CREATE INDEX covered_ops ON covered_docs USING gin(doc jsonb_ops);
+SET enable_seqscan=off;
+SELECT id FROM covered_docs WHERE doc @@ '$.id == 19' ORDER BY id;
+SELECT id FROM covered_docs WHERE doc @@ 'strict $.id == 19' ORDER BY id;
+SELECT id,doc->>'keep' AS kept FROM covered_docs WHERE doc @@ '$.id == 19' AND doc ? 'keep' ORDER BY id;
+BEGIN;
+SAVEPOINT s;
+UPDATE covered_docs SET doc='{"f24582":19}' WHERE id=-1;
+UPDATE covered_docs SET doc='{"id":19}' WHERE id=0;
+SELECT id FROM covered_docs WHERE doc @@ '$.id == 19' ORDER BY id;
+ROLLBACK TO s;
+SELECT id FROM covered_docs WHERE doc @@ '$.id == 19' ORDER BY id;
+COMMIT;
+DROP INDEX covered_ops;
+CREATE INDEX covered_paths ON covered_docs USING gin(doc jsonb_path_ops);
+SELECT id FROM covered_docs WHERE doc @? '$.id ? (@ == 19)' ORDER BY id;
+SELECT id FROM covered_docs WHERE doc @> '{"id":19}' ORDER BY id;
+UPDATE covered_docs SET doc='{"id":[19]}' WHERE id=-1;
+SELECT id FROM covered_docs WHERE doc @@ 'strict $.id == 19' ORDER BY id;
+SELECT id FROM covered_docs WHERE doc @@ '$.id == 19' ORDER BY id;
+SET enable_indexonlyscan=off;
+SELECT id FROM covered_docs WHERE doc @@ 'strict $.id == 19' ORDER BY id;
+RESET enable_indexonlyscan;
+-- The array-valued first candidate requires a heap window. A later
+-- scalar with a distant locator is covered again.
+INSERT INTO covered_docs VALUES (1000000, '{"id":19}');
+EXPLAIN (ANALYZE, BUFFERS OFF, TIMING OFF, SUMMARY OFF, COSTS OFF)
+ SELECT id FROM covered_docs WHERE doc @@ 'strict $.id == 19';
+SELECT id FROM covered_docs WHERE doc @@ 'strict $.id == 19' ORDER BY id;
+DROP TABLE covered_docs;
+-- Each scalar must be proved on the same row. Colliding field hints,
+-- array matches and constraints on empty objects require the heap.
+CREATE TABLE conjunctions(id bigint PRIMARY KEY, doc jsonb);
+INSERT INTO conjunctions VALUES
+ (-9223372036854775808, '{"id":7,"outer":{"a":true,"b":null}}'),
+ (-2, '{"f24582":7,"outer":{"a":true,"b":null}}'),
+ (-1, '{"id":7,"other":{"a":true,"b":null}}'),
+ (0, '{"id":7,"outer":{"a":true,"b":null},"f24582":7,"o":{}}'),
+ (1, '{"id":[7],"outer":{"a":true,"b":null}}'),
+ (2, '{"id":7,"outer":[{"a":true,"b":null}]}'),
+ (3, '{"id":7,"outer":{"a":true}}'),
+ (9223372036854775807, '{"id":7.000,"outer":{"a":true,"b":null}}');
+CREATE INDEX conjunction_ops ON conjunctions USING gin(doc jsonb_ops);
+SELECT id FROM conjunctions WHERE doc @> '{"id":7,"outer":{"a":true,"b":null}}' ORDER BY id;
+SELECT id FROM conjunctions WHERE doc @> '{"id":7,"f24582":7}' ORDER BY id;
+SELECT id FROM conjunctions WHERE doc @> '{"id":7,"o":{}}' ORDER BY id;
+SELECT id FROM conjunctions WHERE doc @? '$.outer.a ? (@ == true)' ORDER BY id;
+SELECT id FROM conjunctions WHERE doc @@ 'strict $.outer.a == true' ORDER BY id;
+BEGIN;
+SAVEPOINT before_move;
+UPDATE conjunctions SET doc='{"id":7,"outer":{"a":true,"b":null}}' WHERE id=-2;
+DELETE FROM conjunctions WHERE id=0;
+SELECT id FROM conjunctions WHERE doc @> '{"id":7,"outer":{"a":true,"b":null}}' ORDER BY id;
+ROLLBACK TO before_move;
+SELECT id FROM conjunctions WHERE doc @> '{"id":7,"outer":{"a":true,"b":null}}' ORDER BY id;
+COMMIT;
+DROP INDEX conjunction_ops;
+CREATE INDEX conjunction_paths ON conjunctions USING gin(doc jsonb_path_ops);
+SELECT id FROM conjunctions WHERE doc @> '{"id":7,"outer":{"a":true,"b":null}}' ORDER BY id;
+SELECT id FROM conjunctions WHERE doc @> '{"id":7,"o":{}}' ORDER BY id;
+DROP TABLE conjunctions;
+-- A root-field change must retire the evidence on the unchanged nested
+-- posting. Sparse and dense lists exchange roles partway through the scan.
+CREATE TABLE joint_docs(id bigint PRIMARY KEY,doc jsonb);
+INSERT INTO joint_docs SELECT i,jsonb_build_object(
+ 'active',i<=0 OR i%29=0,'outer',jsonb_build_object('n',CASE WHEN i>=0 OR i%17=0 THEN 1 ELSE 0 END))
+ FROM generate_series(-500,500) AS t(i);
+CREATE INDEX joint_path ON joint_docs USING gin(doc jsonb_path_ops);
+SET enable_seqscan=off;
+SELECT count(*) AS hits,min(id) AS lo,max(id) AS hi,sum(id) AS total FROM joint_docs WHERE doc @> '{"active":true,"outer":{"n":1}}';
+BEGIN;
+SAVEPOINT original;
+UPDATE joint_docs SET doc='{"active":false,"outer":{"n":1}}' WHERE id=0;
+SELECT count(*) AS hits FROM joint_docs WHERE doc @> '{"active":true,"outer":{"n":1}}';
+ROLLBACK TO original;
+SELECT count(*) AS hits FROM joint_docs WHERE doc @> '{"active":true,"outer":{"n":1}}';
+COMMIT;
+UPDATE joint_docs SET doc='{"active":false,"outer":{"n":1}}' WHERE id=0;
+--kill
+--start
+SET enable_seqscan=off;
+SELECT count(*) AS hits FROM joint_docs WHERE doc @> '{"active":true,"outer":{"n":1}}';
+SELECT count(*) AS hits FROM joint_docs WHERE doc @> '{"active":false,"outer":{"n":1}}';
+DROP INDEX joint_path;
+CREATE INDEX joint_ops ON joint_docs USING gin(doc jsonb_ops);
+SELECT count(*) AS hits FROM joint_docs WHERE doc @> '{"active":true,"outer":{"n":1}}';
+SELECT count(*) AS hits FROM joint_docs WHERE doc @> '{"active":false,"outer":{"n":1}}';
+DROP TABLE joint_docs;

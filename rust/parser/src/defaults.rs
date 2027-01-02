@@ -20,7 +20,7 @@ use crate::expression::{
     between_lower, between_upper, binary_left, binary_operator, binary_right, call_arguments,
     call_qualifiers, case_arms, case_condition, case_else, case_has_else, case_has_operand,
     case_operand, case_result, cast_argument, expression_literal, integer_literal_value,
-    is_literal, like_escape, like_has_escape, membership_expressions, membership_source,
+    is_literal, like_escape, membership_expressions, membership_source,
     parenthesized_expression, predicate_subject, unary_operand, unary_operator,
 };
 use crate::node::{Kind, Node};
@@ -194,7 +194,7 @@ impl<'a> DefaultArguments<'a> {
             Kind::Binary => match index {
                 0 => Some(binary_left(node)),
                 1 => Some(binary_right(node)),
-                2 if like_has_escape(node) => Some(like_escape(node)),
+                2 => like_escape(node),
                 _ => None,
             },
             Kind::In => {

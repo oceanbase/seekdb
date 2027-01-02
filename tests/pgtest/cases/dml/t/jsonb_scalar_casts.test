@@ -8,3 +8,17 @@ SELECT 'true'::jsonb::integer;
 SELECT '"8"'::jsonb::int;
 --error 22003
 SELECT '32767.5'::jsonb::int2;
+CREATE TABLE json_numbers(id int, d jsonb);
+INSERT INTO json_numbers VALUES (1,'-9223372036854775808'),(2,'9223372036854775807'),(3,'-0.5'),(4,'1.50'),(5,'null'),(6,'1e2');
+SELECT id,d::bigint AS n,jsonb_path_query_first(d,'$')::bigint AS path_n FROM json_numbers ORDER BY id;
+--error 22003
+SELECT d::integer FROM json_numbers WHERE id=2;
+--error 22003
+SELECT '9223372036854775808'::jsonb::bigint;
+--error 22023
+SELECT ('{"x":1}'::jsonb)::int;
+--error 22023
+SELECT '[]'::jsonb::bool;
+--error 22023
+SELECT '0'::jsonb::boolean;
+DROP TABLE json_numbers;

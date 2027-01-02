@@ -94,7 +94,6 @@ pub enum Comparison {
 pub enum Operand {
     Path(SqlPath),
     Literal(FilterLiteral),
-    Method(FilterLiteral, ItemMethod),
     Variable(String),
 }
 
@@ -151,41 +150,10 @@ impl SqlPath {
     }
 }
 
-pub(crate) enum Expression {
-    Path(SqlPath),
-    Predicate(FilterExpr),
-}
-
-pub(crate) fn parse_postgres(input: &[u8]) -> PathResult<(bool, Expression)> {
-    let mut parser = Parser::new(input);
-    parser.postgres = true;
-    parser.skip_whitespace();
-    parser.lax = parser.consume_keyword(b"lax") || !parser.consume_keyword(b"strict");
-    parser.skip_whitespace();
-    let start = parser.position;
-    if parser.peek() == Some(b'$') {
-        let path = parser.parse_path(PathRoot::Root, parser.lax)?;
-        parser.skip_whitespace();
-        if parser.position == input.len() {
-            return Ok((parser.lax, Expression::Path(path)));
-        }
-        parser.position = start;
-        parser.predicates = 0;
-    }
-    let predicate = parser.parse_or()?;
-    parser.skip_whitespace();
-    if parser.position != input.len() {
-        return parser.error();
-    }
-    Ok((parser.lax, Expression::Predicate(predicate)))
-}
-
 struct Parser<'a> {
     input: &'a [u8],
     position: usize,
     filter_depth: u32,
-    postgres: bool,
-    predicates: usize,
     lax: bool,
 }
 
@@ -195,8 +163,6 @@ impl<'a> Parser<'a> {
             input,
             position: 0,
             filter_depth: 0,
-            postgres: false,
-            predicates: 0,
             lax: true,
         }
     }
@@ -261,7 +227,7 @@ impl<'a> Parser<'a> {
                 _ => break,
             }
         }
-        if (!self.postgres && matches!(steps.last(), Some(SqlPathStep::Descendant)))
+        if matches!(steps.last(), Some(SqlPathStep::Descendant))
             || steps.iter().enumerate().any(|(index, step)| {
                 matches!(step, SqlPathStep::Method(_)) && index + 1 != steps.len()
             })
@@ -274,9 +240,6 @@ impl<'a> Parser<'a> {
     fn parse_member(&mut self) -> PathResult<SqlPathStep> {
         self.skip_whitespace();
         if self.consume(b'*') {
-            if self.postgres && self.consume(b'*') {
-                return Ok(SqlPathStep::Descendant);
-            }
             return Ok(SqlPathStep::MemberWildcard);
         }
         if self.peek() == Some(b'"') {
@@ -353,7 +316,6 @@ impl<'a> Parser<'a> {
         };
         let value = if from_end {
             if self.consume(b'-') {
-                if self.postgres { self.skip_whitespace(); }
                 self.parse_unsigned()?
             } else {
                 0
@@ -462,10 +424,6 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_predicate(&mut self) -> PathResult<FilterExpr> {
-        self.predicates += 1;
-        if self.postgres && self.predicates > MAX_PATH_NODES {
-            return self.error();
-        }
         let negated = if self.consume(b'!') {
             self.skip_whitespace();
             self.expect_keyword(b"exists")?;
@@ -483,11 +441,7 @@ impl<'a> Parser<'a> {
         self.skip_whitespace();
         self.expect(b'(')?;
         self.skip_whitespace();
-        let root = if self.postgres && self.peek() == Some(b'$') {
-            PathRoot::Root
-        } else {
-            PathRoot::Current
-        };
+        let root = PathRoot::Current;
         let path = self.parse_path(root, self.lax)?;
         self.skip_whitespace();
         self.expect(b')')?;
@@ -500,41 +454,10 @@ impl<'a> Parser<'a> {
             Some(b'@') => self
                 .parse_path(PathRoot::Current, self.lax)
                 .map(Operand::Path),
-            Some(b'$')
-                if self.postgres
-                    && self
-                        .input
-                        .get(self.position + 1)
-                        .is_some_and(|c| is_letter(*c) || matches!(c, b'_' | b'"')) =>
-            {
-                self.position += 1;
-                if self.peek() == Some(b'"') {
-                    return self.parse_quoted_string().map(Operand::Variable);
-                }
-                let start = self.position;
-                while self
-                    .peek()
-                    .is_some_and(|c| is_letter(c) || c.is_ascii_digit() || matches!(c, b'_' | b'$'))
-                {
-                    self.position += 1;
-                }
-                String::from_utf8(self.input[start..self.position].to_vec())
-                    .map(Operand::Variable)
-                    .map_err(|_| PathError {
-                        kind: PathErrorKind::Syntax,
-                        byte_offset: start,
-                    })
-            }
             Some(b'$') => self.parse_path(PathRoot::Root, self.lax).map(Operand::Path),
             Some(b'"') => {
                 let value = self.parse_quoted_string()?;
                 let literal = FilterLiteral::String(value);
-                if self.postgres && self.consume(b'.') {
-                    let SqlPathStep::Method(method) = self.parse_member()? else {
-                        return self.error();
-                    };
-                    return Ok(Operand::Method(literal, method));
-                }
                 Ok(Operand::Literal(literal))
             }
             Some(b'0'..=b'9' | b'-' | b'.') => {
@@ -571,7 +494,6 @@ impl<'a> Parser<'a> {
                     b"true" => Ok(Operand::Literal(FilterLiteral::Boolean(true))),
                     b"false" => Ok(Operand::Literal(FilterLiteral::Boolean(false))),
                     b"null" => Ok(Operand::Literal(FilterLiteral::Null)),
-                    _ if self.postgres => self.error(),
                     _ => Ok(Operand::Variable(
                         String::from_utf8(name.to_vec()).map_err(|_| PathError {
                             kind: PathErrorKind::Syntax,

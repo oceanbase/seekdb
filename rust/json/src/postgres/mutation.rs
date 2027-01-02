@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! Change a JSONB document without rounding numeric values through floating point.
-use super::{normalize, BTreeMap, RawValue};
+use super::{escape, normalize, raw, Error};
 
 #[derive(Debug)]
 pub enum MutationError {
@@ -25,8 +25,8 @@ pub enum MutationError {
     InvalidDocument,
 }
 
-impl From<serde_json::Error> for MutationError {
-    fn from(_: serde_json::Error) -> Self {
+impl From<Error> for MutationError {
+    fn from(_: Error) -> Self {
         Self::InvalidDocument
     }
 }
@@ -46,20 +46,20 @@ pub fn delete_keys(document: &str, keys: &[&str]) -> Result<String, MutationErro
         .copied()
         .collect::<std::collections::HashSet<_>>();
     let encoded = if document.starts_with('{') {
-        let mut object: BTreeMap<String, &RawValue> = serde_json::from_str(document)?;
+        let mut object = raw::editable_object(document)?;
         object.retain(|name, _| !keys.contains(name.as_str()));
-        serde_json::to_string(&object)?
+        raw::write_object(&object)?
     } else if document.starts_with('[') {
-        let items: Vec<&RawValue> = serde_json::from_str(document)?;
+        let items = raw::editable_array(document)?;
         let mut kept = Vec::new();
         for item in items {
-            if !item.get().starts_with('"')
-                || !keys.contains(serde_json::from_str::<String>(item.get())?.as_str())
+            if !item.starts_with('"')
+                || !keys.contains(escape::unquote(&item)?.as_ref())
             {
                 kept.push(item);
             }
         }
-        serde_json::to_string(&kept)?
+        raw::write_array(&kept)
     } else {
         return Err(MutationError::Scalar);
     };
@@ -72,7 +72,7 @@ pub fn set_path(
     new_value: &str,
     create: bool,
 ) -> Result<String, MutationError> {
-    let value = serde_json::from_str::<&RawValue>(new_value)?;
+    let value = raw::document(new_value)?;
     edit(document, path, Edit::Set { value, create })
 }
 
@@ -82,7 +82,7 @@ pub fn insert_path(
     new_value: &str,
     after: bool,
 ) -> Result<String, MutationError> {
-    let value = serde_json::from_str::<&RawValue>(new_value)?;
+    let value = raw::document(new_value)?;
     edit(document, path, Edit::Insert { value, after })
 }
 
@@ -99,13 +99,13 @@ pub fn delete_index(document: &str, index: i32) -> Result<String, MutationError>
 
 #[derive(Clone, Copy)]
 enum Edit<'a> {
-    Set { value: &'a RawValue, create: bool },
-    Insert { value: &'a RawValue, after: bool },
+    Set { value: &'a str, create: bool },
+    Insert { value: &'a str, after: bool },
     Delete,
 }
 
 impl<'a> Edit<'a> {
-    fn addition(self) -> Option<&'a RawValue> {
+    fn addition(self) -> Option<&'a str> {
         match self {
             Self::Insert { value, .. }
             | Self::Set {
@@ -124,7 +124,7 @@ fn edit(document: &str, path: &[Option<String>], op: Edit<'_>) -> Result<String,
     if path.is_empty() || (op.addition().is_none() && matches!(document, "{}" | "[]")) {
         return Ok(document.to_owned());
     }
-    render(change(document, path, 0, op)?.get())
+    render(&change(document, path, 0, op)?)
 }
 
 // Only the final step can create an item. A missing intermediate key or
@@ -134,7 +134,7 @@ fn change(
     path: &[Option<String>],
     depth: usize,
     op: Edit<'_>,
-) -> Result<Box<RawValue>, MutationError> {
+) -> Result<String, MutationError> {
     if depth > crate::DEFAULT_MAX_DEPTH as usize {
         return Err(MutationError::InvalidDocument);
     }
@@ -143,13 +143,13 @@ fn change(
         .ok_or(MutationError::NullPath(depth + 1))?;
     let last = depth + 1 == path.len();
     let encoded = if raw.starts_with('{') {
-        let mut object: BTreeMap<String, Box<RawValue>> = serde_json::from_str(raw)?;
+        let mut object = raw::editable_object(raw)?;
         if let Some(child) = object.get_mut(key) {
             if !last {
-                *child = change(child.get(), path, depth + 1, op)?;
+                *child = change(child, path, depth + 1, op)?.into();
             } else {
                 match op {
-                    Edit::Set { value, .. } => *child = value.to_owned(),
+                    Edit::Set { value, .. } => *child = value.into(),
                     Edit::Delete => {
                         object.remove(key);
                     }
@@ -157,11 +157,11 @@ fn change(
                 }
             }
         } else if let Some(value) = op.addition().filter(|_| last) {
-            object.insert(key.to_owned(), value.to_owned());
+            object.insert(key.to_owned(), value.into());
         }
-        serde_json::to_string(&object)?
+        raw::write_object(&object)?
     } else if raw.starts_with('[') {
-        let mut items: Vec<Box<RawValue>> = serde_json::from_str(raw)?;
+        let mut items = raw::editable_array(raw)?;
         let index = key
             .trim_start()
             .parse::<i32>()
@@ -173,12 +173,12 @@ fn change(
         };
         if let Some(i) = offset.filter(|&i| i < items.len()) {
             if !last {
-                items[i] = change(items[i].get(), path, depth + 1, op)?;
+                items[i] = change(&items[i], path, depth + 1, op)?.into();
             } else {
                 match op {
-                    Edit::Set { value, .. } => items[i] = value.to_owned(),
+                    Edit::Set { value, .. } => items[i] = value.into(),
                     Edit::Insert { value, after } => {
-                        items.insert(i + usize::from(after), value.to_owned())
+                        items.insert(i + usize::from(after), value.into())
                     }
                     Edit::Delete => {
                         items.remove(i);
@@ -187,14 +187,14 @@ fn change(
             }
         } else if let Some(value) = op.addition().filter(|_| last) {
             if index < 0 {
-                items.insert(0, value.to_owned());
+                items.insert(0, value.into());
             } else {
-                items.push(value.to_owned());
+                items.push(value.into());
             }
         }
-        serde_json::to_string(&items)?
+        raw::write_array(&items)
     } else {
         raw.to_owned()
     };
-    Ok(RawValue::from_string(encoded)?)
+    Ok(encoded)
 }

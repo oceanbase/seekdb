@@ -654,6 +654,15 @@ impl PhysicalExpr {
         self.kind.visit_children(|child| child.visit_inputs(visit));
     }
 
+    /// A lateral function receives the same binding row for ordinary
+    /// arguments and for references evaluated while it returns rows.
+    pub fn visit_lateral_inputs(&self, visit: &mut impl FnMut(InputSlot)) {
+        if let PhysicalExprKind::Input(slot) | PhysicalExprKind::OuterInput(slot) = self.kind() {
+            visit(*slot);
+        }
+        self.kind.visit_children(|child| child.visit_lateral_inputs(visit));
+    }
+
     /// Input domains survive even when a producer has folded a literal
     /// into an untyped projection payload.
     pub fn visit_input_types(&self, visit: &mut impl FnMut(InputSlot, &SqlType)) {

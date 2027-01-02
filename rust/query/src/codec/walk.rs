@@ -541,6 +541,10 @@ impl<C: Catalog> Context<'_, C> {
                 let ty = routine.argument_type(index);
                 match ty {
                     TypeOid::ANY => false,
+                    // json_agg(anyelement) and its variants always return json or jsonb.
+                    // The input element type is independent of that fixed result.
+                    TypeOid::ANYELEMENT if sql_types::postgres::builtins::procedure::json_aggregate(procedure.oid).is_some() =>
+                        arg.sql_type().is_none(),
                     TypeOid::ANYELEMENT => arg.sql_type().is_none_or(|ty| ty.oid() != expected),
                     TypeOid::ANYENUM => arg.sql_type().is_none_or(|input| !input.is_named_enum() || Some(input.oid()) != enum_type),
                     TypeOid::ANYARRAY => arg.sql_type().is_none_or(|input| input.base_type().oid() != expected),
@@ -1061,8 +1065,55 @@ impl<C: Catalog> Context<'_, C> {
             Function::Cast | Function::AssignmentCast if operands.len() != 1 => {
                 return Err(Error::InvalidDefinition)
             }
-            Function::JsonArray { returning, .. } => {
-                if result.oid() != returning || !matches!(returning, TypeOid::JSON | TypeOid::JSONB | TypeOid::TEXT | TypeOid::BYTEA) {
+            Function::SqlJson(options) => {
+                use sql_types::postgres::sql_json::{Behavior, Operation};
+                let arity = operands.len();
+                let valid = match options.op {
+                    Operation::Exists | Operation::Value | Operation::Query => {
+                        let inputs = if options.column { 1 } else { 3 };
+                        let defaults = usize::from(options.empty == Behavior::Default)
+                            + usize::from(options.error == Behavior::Default);
+                        arity == inputs + defaults
+                    }
+                    Operation::Array => true,
+                    Operation::Object => arity.is_multiple_of(2),
+                    Operation::Ordinality => arity == 0,
+                    Operation::Nested | Operation::Table => {
+                        let skip = if options.op == Operation::Table { 3 } else { 1 };
+                        arity > skip
+                            && result.record_fields().is_some_and(|fields| {
+                                let mut width = 0;
+                                for column in &operands[skip..] {
+                                    let Expr::Call {
+                                        function: Function::SqlJson(opt),
+                                        return_type,
+                                        ..
+                                    } = column
+                                    else {
+                                        return false;
+                                    };
+                                    width += match opt.op {
+                                        Operation::Nested => {
+                                            let Some(children) = return_type.record_fields() else {
+                                                return false;
+                                            };
+                                            children.len()
+                                        }
+                                        Operation::Ordinality => 1,
+                                        Operation::Exists | Operation::Value | Operation::Query
+                                            if opt.column =>
+                                        {
+                                            1
+                                        }
+                                        _ => return false,
+                                    };
+                                }
+                                width == fields.len()
+                            })
+                    }
+                    _ => arity == 1,
+                };
+                if !valid {
                     return Err(Error::InvalidDefinition);
                 }
             }

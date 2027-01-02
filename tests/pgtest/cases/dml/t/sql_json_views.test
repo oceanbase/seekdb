@@ -1,0 +1,19 @@
+--disable_query_log
+CREATE VIEW ja_sub AS
+  SELECT JSON_ARRAY(SELECT i FROM (VALUES (1),(2),(NULL),(4)) foo(i)
+                    ORDER BY i LIMIT 3 RETURNING jsonb) AS elements;
+SELECT elements, pg_typeof(elements) AS kind FROM ja_sub;
+DROP VIEW ja_sub;
+CREATE VIEW ja_agg AS
+  SELECT json_agg(i ORDER BY i) AS all_items, jsonb_agg_strict(i ORDER BY i) AS items
+  FROM (VALUES (1),(NULL),(2)) AS t(i);
+SELECT * FROM ja_agg;
+DROP VIEW ja_agg;
+SELECT JSON_ARRAY(SELECT '{"a":1}'::text FORMAT JSON) AS docs;
+SELECT JSON_ARRAY(SELECT * FROM (VALUES (1),(NULL),(2)) t(i)) AS numbers;
+--error 42601
+SELECT JSON_ARRAY(SELECT FROM (VALUES (1)) foo(i));
+--error 42601
+SELECT JSON_ARRAY(SELECT 1,2);
+--error 42601
+SELECT JSON_ARRAY(SELECT * FROM (VALUES (1,2)) foo(i,j));

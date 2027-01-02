@@ -55,7 +55,6 @@ pub(super) fn prune_subqueries<'sql>(query: &mut Query<'sql>, unused: &mut Vec<R
             match source {
                 RangeTableEntry::Generator { argument, .. } => root(argument),
                 RangeTableEntry::Values { cells, .. } => cells.iter_mut().for_each(&mut root),
-                RangeTableEntry::JsonTable(table) => root(&mut table.document),
                 RangeTableEntry::Table(table) | RangeTableEntry::View { table, .. } => {
                     if let Some(snapshot) = &mut table.snapshot { root(snapshot); }
                     if let Some(query::SampleClause::Table { percent, seed, .. }) = &mut table.sampling {

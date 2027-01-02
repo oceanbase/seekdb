@@ -44,6 +44,7 @@ pub mod partition_expression;
 mod predicate;
 mod projection;
 mod scalar;
+mod sql_json;
 mod set;
 mod sources;
 pub mod srf;
@@ -100,10 +101,6 @@ pub use view::ViewDefinitions;
 use view::ViewScope;
 pub use query::{Window, WindowSpec};
 
-fn source_range(node: &Node) -> std::ops::Range<usize> {
-    let span = node.span();
-    span.start..span.end
-}
 
 // All recursive binding uses the same catalog and parameter snapshot. Keep
 // concrete providers at the statement boundary.
@@ -117,6 +114,7 @@ pub struct BindingContext<'a> {
     pub(crate) native_parallel_hint: bool,
     catalog_types: bool,
     pub retain_column_labels: bool,
+    pub describe_only: bool,
     defer_predicate_rewrite: bool,
     preserve_boolean_groups: bool,
     copy_where: bool,
@@ -181,6 +179,7 @@ impl Default for BindingContext<'_> {
             native_parallel_hint: false,temporal_converter:None,
             catalog_types: false,
             retain_column_labels: false,
+            describe_only: false,
             defer_predicate_rewrite: false,
             preserve_boolean_groups: false,
             sql_auto_is_null: false,
@@ -351,13 +350,10 @@ fn bind_query<'sql>(
         syntax, original_sql, context, catalog, 0, &deferred_child_checks, None, None,
         ViewScope::root(context.view_definitions), QueryUse::Select,
     );
-    // Once both aggregates have resolved to the same query level, the
-    // grouping error belongs to the binder even across a scalar subquery.
-    let grouping_error = context.catalog_types && result.as_ref().err()
-        .and_then(sql_error::Diagnostic::from_error)
-        .is_some_and(|d| d.state == sql_error::SqlState::GROUPING_ERROR);
-    if result.is_err() && deferred_child_checks.get() && !grouping_error {
-        // Preserve diagnostics that the host can raise before the bound error.
+    // Native PostgreSQL binding has already checked each child query.
+    // Deferring its parent's diagnostic to a host that never runs would
+    // turn a specific SQLSTATE into a generic unsupported query.
+    if !context.catalog_types && result.is_err() && deferred_child_checks.get() {
         Ok(None)
     } else {
         result

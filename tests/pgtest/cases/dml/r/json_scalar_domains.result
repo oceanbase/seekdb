@@ -1,0 +1,11 @@
+plain	checked	required
+t	true	true
+plain	checked
+2018-02-21 12:34:56	2018-02-21T12:34:56
+x	y	j
+false	f	false
+true	t	true
+false	false	"false"
+true	true	"true"
+NULL	foo	"foo"
+NULL	NULL	null

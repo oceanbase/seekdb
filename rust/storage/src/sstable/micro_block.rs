@@ -15,7 +15,6 @@
 //! SSTable micro-block layout, encoding, row location, and projection.
 //! File I/O, cache pins, MVCC visibility, and SQL expressions stay outside.
 
-mod checksum;
 mod flat;
 mod flat_write;
 mod format;
@@ -27,7 +26,7 @@ mod write;
 pub use flat::{FlatBlock, FlatRowInfo};
 pub(super) use flat::{FlatLayout, FlatRow};
 pub use flat_write::{FlatAppendOptions, FlatDatum, FlatFinishOptions, FlatWriter, FlatWriterConfig};
-pub(super) use read::RowRef;
+pub(super) use read::{ProjectionCell, RowRef};
 pub use read::{Block, Cell, Projection, RowRange, RowkeyBound};
 pub use rowkey::{compare_unicode_ci, RowkeyCells, RowkeyKind, RowkeyValue, UcaTable};
 pub use write::{

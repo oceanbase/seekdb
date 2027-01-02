@@ -260,7 +260,19 @@ impl<'a> PhysicalExprBuilder<'a> {
     }
 
     fn build(kind: PhysicalExprKind, result_type: SqlType) -> Result<Arc<PhysicalExpr>, PlanBuildError> {
-        Ok(PhysicalExpr::try_new(kind, result_type)?)
+        let expr = PhysicalExpr::try_new(kind, result_type)?;
+        // Literal JSON conversions are independent of session state. Share the
+        // encoded value across rows, leaving errors in their original branch.
+        if matches!(expr.result_type().oid(), Oid::JSONPATH | Oid::JSONB)
+            && matches!(expr.kind(), PhysicalExprKind::Convert { input }
+                if matches!(input.kind(), PhysicalExprKind::Constant(_))
+                && matches!(input.result_type().oid(), Oid::TEXT | Oid::UNKNOWN | Oid::VARCHAR))
+        {
+            if let Ok(value) = expr.evaluate(&[]) {
+                return Ok(PhysicalExpr::constant(value, expr.result_type().clone()));
+            }
+        }
+        Ok(expr)
     }
 
     fn call(&mut self, function: Arc<FunctionInfo>, volatility: sql_types::postgres::routines::Volatility, arguments: Box<[Arc<PhysicalExpr>]>) -> PhysicalExprKind {
@@ -721,18 +733,47 @@ impl<'a> PhysicalExprBuilder<'a> {
                     fields: Box::default(),
                     arguments: operands.iter().map(|array| self.expression(array)).collect::<Result<_, _>>()?,
                 },
-            Expr::Call { function: query::Function::JsonArray { absent, returning }, operands, .. } => {
-                use sql_types::postgres::routines::SessionFunction;
+            Expr::Call {
+                function: query::Function::SqlJson(opt),
+                operands,
+                ..
+            } => {
+                use sql_types::postgres::{routines::SessionFunction, sql_json::Operation};
                 let mut arguments = Vec::with_capacity(operands.len());
-                for field in operands {
-                    let ty = field.sql_type().map_or(Oid::TEXT, |t| t.base_type().oid());
-                    // Strict conversion preserves SQL NULL separately from a JSON null.
-                    arguments.push(Self::build(PhysicalExprKind::SessionCall { fields: Box::default(),
-                        function: SessionFunction::ToJson(Some(ty)), arguments: vec![self.expression(field)?],
-                    }, Oid::JSON.sql_type())?);
+                for (i, field) in operands.iter().enumerate() {
+                    let mut argument = self.expression(field)?;
+                    if matches!(opt.op, Operation::Value | Operation::Query)
+                        && i >= if opt.column { 1 } else { 3 }
+                    {
+                        // Untyped strings use the base input function during analysis.
+                        // Domain constraints apply only to the selected response.
+                        if matches!(field, Expr::Literal(lit) if lit.form == LiteralForm::Text) {
+                            argument = argument.prepare_json_default(*opt, result_type.base_type())?;
+                        } else if !opt.defer_defaults {
+                            argument = argument.prepare_json_default(*opt, &result_type)?;
+                        }
+                    }
+                    if matches!(opt.op, Operation::Scalar | Operation::Object | Operation::Array) {
+                        let ty = field.sql_type().map_or(Oid::TEXT, |t| t.base_type().oid());
+                        let function = if opt.op == Operation::Object && i % 2 == 0 {
+                            SessionFunction::JsonKey(ty)
+                        } else {
+                            SessionFunction::ToJson(Some(ty))
+                        };
+                        argument = Self::build(
+                            PhysicalExprKind::SessionCall {
+                                fields: Box::default(),
+                                function,
+                                arguments: vec![argument],
+                            },
+                            Oid::JSON.sql_type(),
+                        )?;
+                    }
+                    arguments.push(argument);
                 }
-                PhysicalExprKind::SessionCall { fields: Box::default(),
-                    function: SessionFunction::JsonArray { absent: *absent, binary: *returning == Oid::JSONB },
+                PhysicalExprKind::SessionCall {
+                    fields: Box::default(),
+                    function: SessionFunction::SqlJson(*opt),
                     arguments,
                 }
             }

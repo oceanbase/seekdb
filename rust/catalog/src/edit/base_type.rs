@@ -166,6 +166,7 @@ impl CatalogEdit<'_> {
         output: Oid,
         storage: Oid,
         collatable: bool,
+        category: u8,
     ) -> Result<(), Error> {
         if !self.superuser()? {
             return Err(Error::PermissionDenied("create a base type"));
@@ -193,7 +194,7 @@ impl CatalogEdit<'_> {
         next.typstorage = base.typstorage;
         if collatable { next.typcollation = base.typcollation; }
         next.typisdefined = 1;
-        next.typcategory = "U".into();
+        next.typcategory = char::from(category).to_string();
         w.change(Some(&old), Some(&next))?;
         let array = self.bound_type(old.typarray)?;
         w.change(Some(&array), Some(&next.array_row(array.typname.clone())))?;

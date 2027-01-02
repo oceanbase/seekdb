@@ -13,18 +13,69 @@
 // limitations under the License.
 
 //! PostgreSQL discrete integer ranges use inclusive lower and exclusive upper bounds.
-use std::fmt;
+use super::integer::{self, IntegerError};
+use std::{borrow::Cow, fmt};
 
 /// Empty precedes every nonempty range. The wider internal limits represent
 /// unbounded endpoints without consuming either finite i32 endpoint.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Int4Range(Option<(i64, i64)>);
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub enum Int4RangeError {
-    Syntax,
+    Syntax { input: String, detail: &'static str },
+    Bound { value: String, reason: IntegerError },
     Reversed,
     Overflow,
+}
+
+// Stop at the first unquoted delimiter. Only allocate if a quote or escape
+// needs decoding. An unquoted empty endpoint is unbounded, while "" must
+// still go through the integer input function.
+fn endpoint(input: &str) -> Option<(Option<Cow<'_, str>>, char, &str)> {
+    let mut quoted = false;
+    let mut output = String::new();
+    let mut start = 0;
+    let mut chars = input.char_indices().peekable();
+    while let Some((index, ch)) = chars.next() {
+        match ch {
+            ',' | ')' | ']' if !quoted => {
+                let value = if index == 0 {
+                    None
+                } else if start == 0 {
+                    Some(Cow::Borrowed(&input[..index]))
+                } else {
+                    output.push_str(&input[start..index]);
+                    Some(Cow::Owned(output))
+                };
+                return Some((value, ch, &input[index + 1..]));
+            }
+            '"' | '\\' => {
+                output.push_str(&input[start..index]);
+                if ch == '\\' {
+                    let (_, escaped) = chars.next()?;
+                    output.push(escaped);
+                    start = index + 1 + escaped.len_utf8();
+                } else if quoted && chars.next_if(|(_, c)| *c == '"').is_some() {
+                    output.push('"');
+                    start = index + 2;
+                } else {
+                    quoted = !quoted;
+                    start = index + 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn parse_bound(bound: Option<Cow<'_, str>>) -> Result<Option<i32>, Int4RangeError> {
+    let Some(value) = bound else { return Ok(None) };
+    integer::signed(&value)
+        .and_then(|n| i32::try_from(n).map_err(|_| IntegerError::Range))
+        .map(Some)
+        .map_err(|reason| Int4RangeError::Bound { value: value.into_owned(), reason })
 }
 
 impl Int4Range {
@@ -39,30 +90,29 @@ impl Int4Range {
     }
 
     pub fn try_parse(input: &str) -> Result<Self, Int4RangeError> {
-        use Int4RangeError::{Overflow, Syntax};
-        let input = input.trim_ascii();
-        if input.eq_ignore_ascii_case("empty") {
-            return Ok(Self::EMPTY);
+        let malformed = |detail| Int4RangeError::Syntax { input: input.to_owned(), detail };
+        let raw = input.trim_ascii();
+        if raw.get(..5).is_some_and(|word| word.eq_ignore_ascii_case("empty")) {
+            return if raw.len() == 5 { Ok(Self::EMPTY) } else {
+                Err(malformed(r#"Junk after "empty" key word."#))
+            };
         }
-        let mut chars = input.chars();
-        let left = chars.next().ok_or(Syntax)?;
-        let right = chars.next_back().ok_or(Syntax)?;
-        if !matches!(left, '(' | '[') || !matches!(right, ')' | ']') {
-            return Err(Syntax);
-        }
-        let (lo, hi) = chars.as_str().split_once(',').ok_or(Syntax)?;
-        let bound = |s: &str| {
-            if s.is_empty() {
-                return Ok(None);
-            }
-            let s = s.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(s);
-            let n = super::integer::signed(s).map_err(|e| match e {
-                super::integer::IntegerError::Range => Overflow,
-                super::integer::IntegerError::Syntax => Syntax,
-            })?;
-            i32::try_from(n).map(Some).map_err(|_| Overflow)
+        let Some(left @ (b'(' | b'[')) = raw.as_bytes().first().copied() else {
+            return Err(malformed("Missing left parenthesis or bracket."));
         };
-        Self::from_bounds(bound(lo)?, bound(hi)?, left == '[', right == ']')
+        let end = || malformed("Unexpected end of input.");
+        let (lo, comma, rest) = endpoint(&raw[1..]).ok_or_else(end)?;
+        if comma != ',' {
+            return Err(malformed("Missing comma after lower bound."));
+        }
+        let (hi, right, rest) = endpoint(rest).ok_or_else(end)?;
+        if right == ',' {
+            return Err(malformed("Too many commas."));
+        }
+        if !rest.is_empty() {
+            return Err(malformed("Junk after right parenthesis or bracket."));
+        }
+        Self::from_bounds(parse_bound(lo)?, parse_bound(hi)?, left == b'[', right == ']')
     }
 
     pub fn from_bounds(

@@ -1,0 +1,56 @@
+--disable_query_log
+CREATE TEMP TABLE orders(id int, doc jsonb);
+INSERT INTO orders VALUES
+ (1, '{"items":[{"sku":"A","price":120,"qty":2},{"sku":"B","price":30}]}'),
+ (2, '{"items":[{"sku":"A","price":100}]}'),
+ (3, '{"items":[]}');
+SELECT JSON_EXISTS(doc, '$.items[*] ? (@.price >= $min)' PASSING 100 AS min) AS qualifies,
+ JSON_VALUE(doc, '$.items[0].price' RETURNING numeric DEFAULT 0 ON EMPTY) AS price,
+ JSON_QUERY(doc, '$.items[*].sku' WITH ARRAY WRAPPER) AS skus FROM orders ORDER BY id;
+SELECT i.sku, sum(i.price * i.qty) AS revenue FROM orders o
+ CROSS JOIN JSON_TABLE(o.doc, '$.items[*] ? (@.price >= $min)' PASSING 100 AS min
+ COLUMNS (sku text, price numeric, qty int DEFAULT 1 ON EMPTY)) AS i GROUP BY i.sku ORDER BY i.sku;
+SELECT JSON_VALUE('null','$' DEFAULT 'empty' ON EMPTY) AS scalar_null,
+ JSON_QUERY('null','$') AS json_null, JSON_EXISTS('null','$') AS found,
+ JSON_EXISTS('{}','strict $.missing' UNKNOWN ON ERROR) AS unknown_result;
+SELECT JSON_VALUE('[1,2]','$[*]' RETURNING int DEFAULT 3 ON EMPTY DEFAULT 42 ON ERROR) AS many,
+ JSON_VALUE('{}','$.k' RETURNING int DEFAULT 2+3 ON EMPTY DEFAULT 9 ON ERROR) AS missing,
+ JSON_VALUE('"abc"','$' RETURNING int DEFAULT 1 ON ERROR) AS bad_int;
+SELECT JSON_QUERY('{"x":"s"}','$.x' RETURNING text OMIT QUOTES) AS unquoted,
+ JSON_QUERY('[1,2]','$[*]' WITH CONDITIONAL ARRAY WRAPPER) AS wrapped,
+ JSON_QUERY('[]','$[*]' EMPTY ARRAY ON EMPTY) AS no_items,
+ JSON_QUERY('1','strict $.x' EMPTY OBJECT ON ERROR) AS failed;
+--error 2203F
+SELECT JSON_VALUE('[]','$' ERROR ON ERROR);
+--error 22034
+SELECT JSON_QUERY('[1,2]','$[*]' ERROR ON ERROR);
+--error 22035
+SELECT JSON_VALUE('{}','$.foo' ERROR ON EMPTY);
+PREPARE price(jsonb, int) AS SELECT JSON_VALUE($1,'$.items[*] ? (@ >= $p)' PASSING $2 AS p RETURNING int DEFAULT 0 ON EMPTY) AS price;
+EXECUTE price('{"items":[1,2]}',2);
+EXECUTE price('{"items":[]}',3);
+DEALLOCATE price;
+DROP TABLE orders;
+SELECT JSON_VALUE('true','$') AS bool_text, JSON_VALUE('"hello"','$' RETURNING jsonb) AS as_json,
+ JSON_QUERY('1','$' WITH CONDITIONAL WRAPPER) AS singleton,
+ JSON_QUERY('null','$' WITH CONDITIONAL WRAPPER) AS jnull;
+--error 42601
+SELECT JSON_EXISTS('1','$' NULL ON ERROR);
+--error 42601
+SELECT JSON_VALUE('1','$' TRUE ON ERROR);
+CREATE TEMP TABLE price_idx(i int, doc jsonb);
+INSERT INTO price_idx VALUES (1,'{"a":1}'), (2,'{"a":2}');
+CREATE INDEX expr_idx ON price_idx (JSON_QUERY(doc, '$.a'));
+INSERT INTO price_idx VALUES (3,'{"a":2}');
+UPDATE price_idx SET doc = '{"a":3}' WHERE i=2;
+SELECT i FROM price_idx WHERE JSON_QUERY(doc,'$.a')='2'::jsonb ORDER BY i;
+--error 42P17
+CREATE INDEX tz_idx ON price_idx (JSON_QUERY(doc, '$.timestamp_tz()'));
+--error 22001
+SELECT JSON_VALUE(jsonb '{}', '$.a' RETURNING varchar(3) DEFAULT 'toolong'::varchar(10) ON EMPTY);
+--error 22026
+SELECT JSON_VALUE(jsonb '{}', '$.a' RETURNING bit(3) DEFAULT b'10101' ON EMPTY);
+CREATE TEMP VIEW json_v AS SELECT i,JSON_QUERY(doc, '$.a') AS a FROM price_idx;
+SELECT * FROM json_v ORDER BY i;
+DROP VIEW json_v;
+DROP TABLE price_idx;

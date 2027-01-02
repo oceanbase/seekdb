@@ -19,6 +19,7 @@ pub use bytea::bytea_output;
 mod assignment;
 pub use assignment::{ArrayAxis, ArraySubscripts, AssignmentStep, PartialAssignment};
 pub mod time;
+pub mod sql_json;
 pub mod interval;
 pub mod integer;
 use crate::SqlType;

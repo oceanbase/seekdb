@@ -1,0 +1,5 @@
+--disable_query_log
+SELECT x, jt.* FROM generate_series(1,3) x, JSON_TABLE('[[1,2,3]]', '$[*]' PASSING (SELECT x) AS x, EXISTS(SELECT 1 WHERE x>1) AS e, x IN (SELECT 2) AS i, to_jsonb(ARRAY(SELECT x)) AS arr COLUMNS (NESTED PATH '$[*] ? (@ >= $x)' COLUMNS(z int PATH '$', e bool PATH '$e', i bool PATH '$i', arr jsonb PATH '$arr'))) jt ORDER BY x,z;
+SELECT x, jt.* FROM generate_series(1,3) x, JSON_TABLE('1', '$' PASSING x IN (SELECT 2 UNION ALL SELECT NULL::int) AS i, x NOT IN (SELECT 2 WHERE false) AS n COLUMNS(i bool PATH '$i', n bool PATH '$n')) jt ORDER BY x;
+SELECT x, jt.* FROM generate_series(1,3) x, JSON_TABLE('1', '$' PASSING x IN (SELECT x WHERE x <> 1) AS i, x > ALL (SELECT 1) AS a COLUMNS(i bool PATH '$i', a bool PATH '$a')) jt ORDER BY x;
+SELECT x, jt.* FROM generate_series(1,3) x, JSON_TABLE('1', '$' PASSING x IN (SELECT NULL::int) AS i COLUMNS(i jsonb PATH '$i')) jt ORDER BY x;

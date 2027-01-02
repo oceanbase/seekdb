@@ -1,0 +1,13 @@
+i	a	b
+1	{1,2}	(5,hello)
+2	{3}	NULL
+a
+{1,2}
+arr	scalar_arr	pair
+{1,2}	{3,4}	(2,hello)
+valid	fallback
+{2,3}	{11}
+pair
+(2,11)
+suppressed
+t

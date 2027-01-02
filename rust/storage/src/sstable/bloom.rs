@@ -15,7 +15,7 @@
 //! One optional Bloom filter per child, covered by the macro directory checksum.
 //! Hash the escaped row prefix, including its terminator, without MVCC suffixes.
 
-fn prefix(key: &[u8]) -> Option<&[u8]> {
+pub(super) fn prefix(key: &[u8]) -> Option<&[u8]> {
     let end = key.get(9..)?.windows(2).position(|pair| pair == [0, 0])?;
     Some(&key[..9 + end + 2])
 }
@@ -50,11 +50,19 @@ impl Builder {
             self.0.clear();
             return;
         };
+        self.add_prefix(row);
+    }
+
+    pub fn add_prefix(&mut self, row: &[u8]) {
         if !self.0.is_empty() {
             for bit in positions(row, self.0.len()) {
                 self.0[bit / 8] |= 1 << (bit % 8);
             }
         }
+    }
+
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.0
     }
 
     pub fn bytes(&self) -> &[u8] {

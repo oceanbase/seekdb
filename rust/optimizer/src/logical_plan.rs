@@ -98,6 +98,13 @@ fn build_block(mut query: Query<'_>, lateral: bool, stream_keys: bool) -> Result
         for item in &mut query.projection {
             projected_membership(&mut item.expression);
         }
+        // Function scan arguments also consume the predicate as a value,
+        // including false and unknown, before the scan produces rows.
+        for relation in &mut query.relations {
+            if let RangeTableEntry::Generator { argument, .. } = relation {
+                projected_membership(argument);
+            }
+        }
     }
     let mut row_tests = RowTests::new(query.subqueries.len());
     if !query.subqueries.is_empty() {

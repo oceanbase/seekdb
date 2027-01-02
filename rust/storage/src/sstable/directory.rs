@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! Optional cache of a macroblock's independently checked on-disk directory.
-use super::codec::{Reader, Scratch};
+use super::codec::Reader;
 use crate::io::{IndexCharge, SpanReader, VerifiedSpan};
 use crate::sstable::{index::Entry, macro_block, Result};
 
@@ -72,7 +72,6 @@ impl Slot {
 struct Child {
     key: std::ops::Range<u32>,
     span: VerifiedSpan,
-    filter: std::ops::Range<u32>,
 }
 
 struct Entries {
@@ -87,38 +86,83 @@ pub(super) struct Directory {
 }
 
 impl Entries {
-    fn key(&self, child: &Child) -> &[u8] {
-        &self.keys[child.key.start as usize..child.key.end as usize]
+    fn decode(suffix: &[u8], total: usize) -> Result<Self> {
+        let mut rows = Vec::new();
+        let mut bytes = 0;
+        macro_block::directory(suffix, total, |key, span, filter| {
+            bytes += key.len() + filter.len();
+            rows.push((key, span, filter));
+        })?;
+        // The directory validator guarantees a nonempty sorted run. Its
+        // first and last keys determine the prefix shared by every fence.
+        let first = rows[0].0;
+        let last = rows[rows.len() - 1].0;
+        let shared = first.iter().zip(last).take_while(|(a, b)| a == b).count();
+        let mut keys = Vec::with_capacity(bytes - shared * (rows.len() - 1));
+        keys.extend_from_slice(&first[..shared]);
+        let mut children = Vec::with_capacity(rows.len());
+        for (key, span, filter) in rows {
+            let start = keys.len() as u32;
+            keys.extend_from_slice(&key[shared..]);
+            children.push(Child {
+                key: start..keys.len() as u32,
+                span,
+            });
+            // A filter occupies the gap up to the next fence or the end.
+            keys.extend_from_slice(filter);
+        }
+        Ok(Self { keys, children })
+    }
+
+    fn partition(&self, bound: &[u8], inclusive: bool) -> usize {
+        let prefix = &self.keys[..self.children[0].key.start as usize];
+        let Some(tail) = bound.strip_prefix(prefix) else {
+            return if bound < prefix {
+                0
+            } else {
+                self.children.len()
+            };
+        };
+        self.children.partition_point(|child| {
+            let key = &self.keys[child.key.start as usize..child.key.end as usize];
+            if inclusive {
+                key <= tail
+            } else {
+                key < tail
+            }
+        })
+    }
+
+    fn filter(&self, index: usize) -> &[u8] {
+        let start = self.children[index].key.end as usize;
+        let end = self
+            .children
+            .get(index + 1)
+            .map_or(self.keys.len(), |child| child.key.start as usize);
+        &self.keys[start..end]
     }
 
     fn read(&self, reader: &SpanReader, lo: &[u8], probe: Probe<'_>) -> Result<Read> {
-        let first = self.children.partition_point(|child| self.key(child) < lo);
+        let first = self.partition(lo, false);
         if first == self.children.len() {
             return Ok(Read::Done);
         }
-        let end = match probe {
-            Probe::First(point, visit) => {
-                let filter = &self.children[first].filter;
-                if point.is_some_and(|row| {
-                    !super::bloom::may_contain(
-                        &self.keys[filter.start as usize..filter.end as usize],
-                        row,
-                    )
-                }) {
-                    return Ok(Read::Done);
-                }
-                if point.is_some() {
-                    visit_point(reader, &self.children[first].span, visit)?;
-                    return Ok(Read::Done);
-                }
-                first + 1
-            }
-            // Include the following child when a repeated physical key spans a fence.
-            Probe::Through(hi) => {
-                let last = self.children.partition_point(|child| self.key(child) <= hi);
+        // A version range needs every candidate child, including the next
+        // child when a repeated physical key spans a fence. Only a single
+        // child can be rejected by one Bloom test or served by one pin.
+        let end = match probe.through {
+            None => first + 1,
+            Some(hi) => {
+                let last = self.partition(hi, true);
                 (last + 1).min(self.children.len())
             }
         };
+        if let Some(row) = probe.point.filter(|_| end == first + 1) {
+            if super::bloom::may_contain(self.filter(first), row) {
+                visit_point(reader, &self.children[first].span, probe.visit)?;
+            }
+            return Ok(Read::Done);
+        }
         if first == 0 && end == self.children.len() {
             return Ok(Read::Whole);
         }
@@ -127,7 +171,7 @@ impl Entries {
     }
 }
 
-// Scans retain their coalesced reads and cannot displace a point working set.
+// Only single-key probes share this cache. Range scans keep coalesced reads.
 fn visit_point(
     reader: &SpanReader,
     span: &VerifiedSpan,
@@ -138,12 +182,11 @@ fn visit_point(
     let id = reader.object.reference().first;
     let cache = reader.cache();
     let mut buffer = Vec::new();
-    let mut scratch = Scratch::default();
     match cache.lookup(id, span) {
-        Lookup::Hit(bytes) => visit(&Reader::open(&bytes, &mut buffer, &mut scratch)?),
+        Lookup::Hit(bytes) => visit(&Reader::open(&bytes, &mut buffer)?),
         miss => {
             let batch = reader.read_spans(std::iter::once(span))?;
-            let (block, plain) = Reader::open_with_bytes(batch.get(0), &mut buffer, &mut scratch)?;
+            let (block, plain) = Reader::open_with_bytes(batch.get(0), &mut buffer)?;
             visit(&block)?;
             if matches!(miss, Lookup::Admit) {
                 cache.insert(id, span, plain);
@@ -153,9 +196,11 @@ fn visit_point(
     }
 }
 
-pub(super) enum Probe<'a> {
-    First(Option<&'a [u8]>, &'a mut dyn FnMut(&Reader<'_>) -> Result<()>),
-    Through(&'a [u8]),
+pub(super) struct Probe<'a> {
+    /// None selects the first child only.
+    pub through: Option<&'a [u8]>,
+    pub point: Option<&'a [u8]>,
+    pub visit: &'a mut dyn FnMut(&Reader<'_>) -> Result<()>,
 }
 
 pub(super) enum Read {
@@ -175,26 +220,7 @@ pub(super) fn read(item: &Entry<'_>, lo: &[u8], probe: Probe<'_>) -> Result<Read
     let Some(suffix) = reader.read_suffix()? else {
         return Ok(Read::Whole);
     };
-    let mut keys = Vec::new();
-    let mut children = Vec::new();
-    macro_block::directory(
-        &suffix,
-        item.object.reference().length.get() as usize,
-        |key, span, filter| {
-            let start = keys.len() as u32;
-            keys.extend_from_slice(key);
-            let end = keys.len() as u32;
-            keys.extend_from_slice(filter);
-            children.push(Child {
-                key: start..end,
-                filter: end..keys.len() as u32,
-                span,
-            });
-        },
-    )?;
-    children.shrink_to_fit();
-    keys.shrink_to_fit();
-    let entries = Entries { keys, children };
+    let entries = Entries::decode(&suffix, item.object.reference().length.get() as usize)?;
     let bytes = size_of::<Directory>()
         + entries.keys.capacity()
         + entries.children.capacity() * size_of::<Child>();
@@ -205,7 +231,10 @@ pub(super) fn read(item: &Entry<'_>, lo: &[u8], probe: Probe<'_>) -> Result<Read
     // the unused directory returns its budget and block lease.
     // Reserve the next quarter for index pages shared by many directories.
     if item.directory.get().is_none() {
-        if let Some(charge) = reader.object.charge_index(cost, INDEX_BUDGET, INDEX_BUDGET / 4) {
+        if let Some(charge) = reader
+            .object
+            .charge_index(cost, INDEX_BUDGET, INDEX_BUDGET / 4)
+        {
             let dir = Directory {
                 entries,
                 reader,

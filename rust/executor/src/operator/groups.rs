@@ -80,7 +80,8 @@ pub(super) fn group_keys(row: &[ScalarValue], keys: &[SortKey]) -> Result<Vec<Sc
 
 /// The private final column sorts false (right) before true (left).
 /// Keep only the current SQL key across pulls, including when LIMIT
-/// requests one row at a time. Every output is an actual left row.
+/// requests one row at a time. ALL repeats the first left row even
+/// when earlier matches consume it. Equal JSONB values can differ in scale.
 pub(super) fn set_op<E: From<Error> + From<MemoryLimit>>(
     child: &mut Pull<'_, E>,
     keys: &[SortKey],
@@ -102,14 +103,17 @@ pub(super) fn set_op<E: From<Error> + From<MemoryLimit>>(
         let mut output = Vec::new();
         for mut row in rows {
             let left = row.pop().ok_or(Error::MissingInput)?.truth().map_err(Error::from)? == values::Truth::True;
-            if !match &previous {
+            let same = match &previous {
                 Some(key) => same_group(key, &row, &bound)?,
                 None => false,
-            } {
-                memory.resize(row_bytes(&row))?;
-                previous = Some(row.clone());
+            };
+            if !same {
                 right = 0;
                 seen_left = false;
+            }
+            if !same || (left && !seen_left) {
+                memory.resize(row_bytes(&row))?;
+                previous = Some(row);
             }
             if !left {
                 right += 1;
@@ -125,7 +129,7 @@ pub(super) fn set_op<E: From<Error> + From<MemoryLimit>>(
             right = right.saturating_sub(1);
             seen_left = true;
             if keep {
-                output.push(row);
+                output.push(previous.as_ref().ok_or(Error::InvalidProgram)?.clone());
             }
         }
         if !output.is_empty() {
@@ -955,8 +959,9 @@ pub(super) fn hash_set_op<E: From<Error> + From<MemoryLimit>>(
 ) -> Result<(), E> {
     use sql_types::query::SetOperator;
     let mut retained = budget.reserve();
-    if keys.iter().any(|k| layout.column(k.slot.0).is_some_and(|c| c.sql_type.record_fields().is_some())) {
-        // A record's original representation is visible to image operators.
+    if keys.iter().any(|k| layout.column(k.slot.0).is_some_and(|c|
+        c.sql_type.record_fields().is_some() || c.sql_type.builtin() == Some(Oid::JSONB))) {
+        // Record images and JSONB numeric scales remain visible in output.
         // Keep one left-side representative, even when ALL emits it repeatedly.
         let intersect = matches!(operator, SetOperator::Intersect | SetOperator::IntersectAll);
         let mut groups = tuple_hash::Table::new(budget);
@@ -1250,6 +1255,42 @@ pub(super) fn hash_aggregate<E: From<Error> + From<MemoryLimit>>(
         }
         Ok((!out.is_empty()).then_some(out))
     })
+}
+
+/// A scalar aggregate consumes its entire input before yielding its only
+/// result. The producer can reuse the same contiguous slots after each pull.
+pub(super) fn aggregate_flat<E: From<Error> + From<MemoryLimit>>(
+    mut pull: impl FnMut(&mut Vec<ScalarValue>) -> Result<Option<std::num::NonZeroUsize>, E>,
+    layout: &RowLayout,
+    exprs: &[AggregateExpr],
+    params: &[ScalarValue],
+    eval: physical_expr::EvalContext<'_>,
+    check: &dyn Fn() -> Result<(), E>,
+    budget: &MemoryBudget,
+) -> Result<Vec<ScalarValue>, E> {
+    let mut memory = budget.reserve();
+    let mut group = Group::new(&[], &[], exprs)?;
+    let mut scratch = budget.reserve();
+    let mut slots = Vec::new();
+    let mut first = true;
+    loop {
+        check()?;
+        let Some(count) = pull(&mut slots)? else { break };
+        if layout.is_empty() || count.get().checked_mul(layout.len()) != Some(slots.len()) {
+            return Err(Error::InvalidRow.into());
+        }
+        if first {
+            memory.resize(group.bytes())?;
+            first = false;
+        }
+        for row in slots.chunks_exact(layout.len()) {
+            group.accumulate::<E>(row, exprs, layout, eval, &mut memory)?;
+        }
+        scratch.recycle(&mut slots)?;
+    }
+    drop(slots);
+    drop(scratch);
+    group.finish(&mut memory, params, eval, &[], exprs, layout, check)
 }
 
 pub(super) fn aggregate<E: From<Error> + From<MemoryLimit>>(

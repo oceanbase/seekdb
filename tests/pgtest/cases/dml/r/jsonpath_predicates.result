@@ -22,3 +22,11 @@ jsonpath	jsonpath
 $[*]?(@ == "a" || @ == "b")	strict $?(@."x" == 1)
 ?column?	?column?	?column?	?column?
 t	f	t	t
+id	rule	matches
+1	strict $."a"[last,0 to last - 1]?(@."x" like_regex "^a" flag "i")."x"	["ay", "Ax"]
+2	($[last - 1] * 2 + 1.00)	[7.00]
+3	$."a"[*]?(@ starts with $"prefix").upper()	["CAT", "COW"]
+bad_pattern	bad_range	bad_prefix
+f	f	f
+recovered
+[3, 1, 2]

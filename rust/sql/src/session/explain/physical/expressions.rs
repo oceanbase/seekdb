@@ -1122,22 +1122,49 @@ pub(super) fn term(
             Some(format!("JSON_OBJECT({} NULL ON NULL)", fields.join(", ")))
         }
         Expr::SessionCall {
-            function: SessionFunction::JsonArray { absent, .. },
+            function: SessionFunction::SqlJson(opt),
             arguments,
             ..
         } => {
-            // Lowering converts each operand separately to preserve the
-            // difference between SQL NULL and a JSON null literal.
-            let fields = arguments
+            let mut args = Vec::with_capacity(arguments.len());
+            for (i, arg) in arguments.iter().enumerate() {
+                if i == 2 && opt.has_context() {
+                    let mut passing = Vec::new();
+                    if let Expr::Call {
+                        arguments: pairs, ..
+                    } = arg.kind()
+                    {
+                        for pair in pairs.as_chunks::<2>().0 {
+                            let Expr::Constant(key) = pair[0].kind() else {
+                                return None;
+                            };
+                            let name = charset::decode_utf8(key.as_bytes().ok()??)
+                                .ok()?
+                                .replace('"', "\"\"");
+                            passing.push(format!("{} AS \"{name}\"", child(&pair[1])?));
+                        }
+                    }
+                    args.push(if passing.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" PASSING {}", passing.join(", "))
+                    });
+                } else if let Expr::SessionCall {
+                    function: SessionFunction::ToJson(_) | SessionFunction::JsonKey(_),
+                    arguments,
+                    ..
+                } = arg.kind()
+                {
+                    args.push(child(arguments.first()?)?);
+                } else {
+                    args.push(child(arg)?);
+                }
+            }
+            let ty = cast_target(access, expr.result_type())?;
+            let widths = arguments
                 .iter()
-                .map(|argument| child(json_operand(argument)?))
-                .collect::<Option<Vec<_>>>()?;
-            let nulls = if *absent { "" } else { " NULL ON NULL" };
-            let ty = expr.result_type().oid().display_name();
-            Some(format!(
-                "JSON_ARRAY({}{nulls} RETURNING {ty})",
-                fields.join(", ")
-            ))
+                .map(|arg| arg.result_type().record_fields().map(<[_]>::len));
+            opt.render(&args, &ty, expr.result_type(), widths)
         }
         Expr::SessionCall {
             function:
@@ -1195,6 +1222,8 @@ pub(super) fn term(
                 JsonbEachText => "jsonb_each_text",
                 JsonArrayElements => "json_array_elements",
                 JsonArrayElementsText => "json_array_elements_text",
+                JsonbPathQuery { tz: false } => "jsonb_path_query",
+                JsonbPathQuery { tz: true } => "jsonb_path_query_tz",
                 JsonbArrayElements => "jsonb_array_elements",
                 JsonbArrayElementsText => "jsonb_array_elements_text",
                 JsonObjectKeys => "json_object_keys",

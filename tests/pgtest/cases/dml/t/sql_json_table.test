@@ -1,0 +1,34 @@
+--disable_query_log
+SELECT * FROM JSON_TABLE('[{"k":1,"x":[2,3],"y":[4]},{"k":5}]','$[*]' COLUMNS (
+ i FOR ORDINALITY, k int, present boolean EXISTS PATH '$.x',
+ NESTED PATH '$.x[*]' COLUMNS (a int PATH '$', j FOR ORDINALITY),
+ NESTED PATH '$.y[*]' COLUMNS (b int PATH '$'))) AS jt;
+SELECT * FROM JSON_TABLE('[[[1,2],[]],[[3]]]', '$[*]' COLUMNS (
+ i FOR ORDINALITY, NESTED '$[*]' COLUMNS (j FOR ORDINALITY,
+ NESTED '$[*]' COLUMNS (k FOR ORDINALITY, val int PATH '$')))) AS t;
+SELECT count(*) AS n FROM JSON_TABLE(NULL::jsonb, '$' COLUMNS (v text)) t;
+SELECT * FROM JSON_TABLE('[{"key":"x","a":false},{}]', '$[*]' COLUMNS (
+ s text PATH '$.key' DEFAULT 'none' ON EMPTY, a int EXISTS PATH '$.a',
+ v int PATH '$.key' DEFAULT 0 ON EMPTY DEFAULT -1 ON ERROR)) t;
+SELECT * FROM JSON_TABLE('[1,2,3]','$[*] ? (@ < $x)' PASSING (SELECT 3) AS x, 1+(SELECT 1) AS y
+ COLUMNS (a int PATH '$', b text FORMAT JSON PATH '$ ? (@ == $y)', c bool EXISTS PATH '$ ? (@ >= $y)')) jt;
+SELECT * FROM JSON_TABLE('{"x":[1,2],"s":"ok"}','$' COLUMNS (
+ NESTED '$.x[*]' COLUMNS (n int PATH '$'), s text)) AS t LIMIT 1;
+--error 22P02
+SELECT * FROM JSON_TABLE('[1,"invalid"]', '$[*]' COLUMNS (n int PATH '$' ERROR ON ERROR)) AS t LIMIT 1;
+--error 42712
+SELECT * FROM JSON_TABLE('[1]','$[*]' AS p COLUMNS (i int, NESTED '$' AS p COLUMNS (v int))) t;
+--error 42601
+SELECT * FROM JSON_TABLE('[1]','$[*]' COLUMNS (i FOR ORDINALITY, j FOR ORDINALITY)) t;
+CREATE TABLE jt_inputs (id int, doc jsonb);
+INSERT INTO jt_inputs VALUES (1,'[1,2,3]'),(2,'[]'),(3,'[4,5]'),(4,NULL);
+SELECT id, ord, n FROM jt_inputs LEFT JOIN LATERAL
+ JSON_TABLE(doc, '$[*]?(@ > $min)' PASSING id AS min
+ COLUMNS (ord FOR ORDINALITY, n int PATH '$')) jt ON true ORDER BY id, ord;
+SELECT id, n FROM jt_inputs, LATERAL
+ JSON_TABLE(doc, '$[*]' COLUMNS (n int PATH '$')) jt WHERE id = 1 LIMIT 1;
+INSERT INTO jt_inputs VALUES (5,'[1,"bad"]');
+--error 22P02
+SELECT n FROM jt_inputs, LATERAL
+ JSON_TABLE(doc, '$[*]' COLUMNS (n int PATH '$' ERROR ON ERROR)) jt WHERE id = 5 LIMIT 1;
+DROP TABLE jt_inputs;

@@ -145,14 +145,8 @@ impl Query {
         path: &Path,
         options: QueryOutputOptions,
     ) -> BinaryResult<QueryOutput> {
-        let matches = self.query(
-            path,
-            QueryOptions {
-                auto_wrap: true,
-                first_only: false,
-            },
-        )?;
-        build_query_output(matches, options)
+        let matches = self.query(path, QueryOptions::default())?;
+        build_output(matches, options)
     }
 
     pub fn extract(&self, paths: &[Path]) -> BinaryResult<Option<Vec<u8>>> {
@@ -278,19 +272,22 @@ fn constructed_array(values: &[crate::BinaryValue<'_>]) -> BinaryResult<Vec<u8>>
     binary::serialize_constructed(false, &entries)
 }
 
-pub(crate) fn build_query_output(matches: Vec<BinaryValue<'_>>, options: QueryOutputOptions) -> BinaryResult<QueryOutput> {
-    build_output(matches, options)
+impl crate::Value {
+    pub fn query_output(
+        &self,
+        path: &Path,
+        options: QueryOutputOptions,
+    ) -> BinaryResult<QueryOutput> {
+        let mut matches = Vec::new();
+        path.visit_read(self.read(), QueryOptions::default(), false, |value, _| matches.push(value))?;
+        build_output(matches, options)
+    }
 }
-pub(crate) fn build_read_output(matches: Vec<ValueRef<'_>>, options: QueryOutputOptions) -> BinaryResult<QueryOutput> {
-    build_output(matches, options)
-}
+
 fn build_output<'a, V: QueryRead<'a>>(matches: Vec<V>, options: QueryOutputOptions) -> BinaryResult<QueryOutput> {
-    let value_type = match matches.first() {
-        Some(value) => Some(value.kind()?),
-        None => None,
-    };
-    let scalar_disallowed =
-        matches.len() == 1 && !options.allow_scalar && !matches[0].kind()?.is_container();
+    let value_type = matches.first().map(|value| value.kind()).transpose()?;
+    let scalar_disallowed = matches.len() == 1 && !options.allow_scalar
+        && value_type.is_some_and(|kind| !kind.is_container());
     let wrapper_required = !matches.is_empty()
         && ((matches.len() > 1
             && !options.wrap_multiple
@@ -361,12 +358,6 @@ impl Path {
         let mut matches = Vec::new();
         evaluate(root, &self.steps, 0, options, &mut |value, _: &Trace| matches.push(value), &mut Trace::default())?;
         Ok(deduplicate(matches))
-    }
-
-    pub(crate) fn query_read<'a>(&self, root: ValueRef<'a>, options: QueryOptions) -> BinaryResult<Vec<ValueRef<'a>>> {
-        let mut matches = Vec::new();
-        self.visit_read(root, options, false, |value, _| matches.push(value))?;
-        Ok(matches)
     }
 
     pub(crate) fn visit_read<'a>(&self, root: ValueRef<'a>, options: QueryOptions, coordinates: bool,

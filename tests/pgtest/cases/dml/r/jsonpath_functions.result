@@ -1,0 +1,91 @@
+json	jsonb
+{"x":1, "x":2}	{"x": 2}
+jsonb_path_query_array
+[9007199254740993]
+jsonb_path_query_array
+[3, 1, 1, 2.00]
+json_null	missing
+f	t
+has_item	matched
+t	f
+flag	json_null	unknown_cmp	unknown_item
+t	NULL	NULL	[null]
+empty_seq	multiple	non_boolean	singleton
+NULL	NULL	NULL	f
+partial
+t
+jsonb_path_exists	jsonb_path_exists
+t	NULL
+jsonb_path_query
+2
+3
+jsonb_path_match
+t
+jsonb_path_query_array
+["甲", "b"]
+jsonb_path_query_first
+"2026-12-31T15:04:05.123"
+jsonb_path_query_array
+[]
+jsonb_path_exists_tz
+t
+jsonb_path_match_tz
+t
+jsonb_path_query_tz
+"2026-12-31T00:00:00+00:00"
+jsonb_path_query_first_tz
+"2026-12-31T00:00:00+00:00"
+jsonb_path_query_array_tz
+["2026-12-31T00:00:00+00:00"]
+jsonb_path_query
+1
+2
+null_rows
+0
+jsonb_path_query_array
+[3, 2]
+jsonb_path_query_array
+[2.00]
+j	b	p	jsonb_path_query_array
+{"x":1, "x":2.00}	{"x": 2.00}	$."x"	[2.00]
+id	name	tail	matches
+1	零	2	[9007199254740993.00]
+2	一	3	[3, null]
+id
+2
+id	n
+1	3
+id
+1
+missing
+1
+nested
+[{"id": 68, "key": "x", "value": 2.00}]
+variable
+[{"id": 10000000036, "key": "a", "value": 2}]
+generated
+[{"id": 30000000056, "key": "x", "value": "中"}]
+operator_id
+t
+jsonb_path_query_array_tz
+["2026-01-01T00:00:00-05:00", "2026-07-01T00:00:00-04:00"]
+empty_match
+f
+expression	predicate
+exists (1 + 2)	($ == 1) is unknown
+prefix	regex
+t	t
+field	escaped
+$."a"."*"."b"	strict $[last]
+field	wildcard
+[1]	[1, 2]
+precedence
+(1 + 2 * 3 == 7 && 4 < 5 || 6 == 7)
+recovered
+1
+numeric_match	json_null	mismatch	below
+t	t	t	f
+missing	strict_missing	unwrap_parent	unwrap_leaf	strict_leaf
+f	t	t	t	t
+matched_fields
+[3, [4]]

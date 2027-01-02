@@ -356,27 +356,22 @@ impl Appender {
         range_end(owner.logical_end, bytes.len(), owner.layout.alignment)
             .map_err(AppendError::Rejected)?;
         let mut accepted = 0;
-        let result = (|| {
-            while accepted < bytes.len() {
-                let used = (owner.logical_end - owner.base) as usize;
-                if used == owner.layout.capacity {
-                    owner.flush()?;
-                    continue;
+        while accepted < bytes.len() {
+            let used = (owner.logical_end - owner.base) as usize;
+            if used == owner.layout.capacity {
+                if let Err(error) = owner.flush() {
+                    self.fail(&error);
+                    return Err(AppendError::Failed { accepted, error });
                 }
-                let count = (bytes.len() - accepted).min(owner.layout.capacity - used);
-                owner.buffer.as_mut_slice()[used..used + count]
-                    .copy_from_slice(&bytes[accepted..accepted + count]);
-                owner.logical_end += count as u64;
-                accepted += count;
+                continue;
             }
-            Ok(())
-        })();
-        if let Err(error) = result {
-            self.fail(&error);
-            Err(AppendError::Failed { accepted, error })
-        } else {
-            Ok(())
+            let count = (bytes.len() - accepted).min(owner.layout.capacity - used);
+            owner.buffer.as_mut_slice()[used..used + count]
+                .copy_from_slice(&bytes[accepted..accepted + count]);
+            owner.logical_end += count as u64;
+            accepted += count;
         }
+        Ok(())
     }
     /// Flushes accepted input, repairs padded length, and acknowledges durability.
     /// Truncate and sync errors can be retried without replaying accepted input.

@@ -15,7 +15,7 @@
 use crate::binary::{self, ConstructedScalar, ConstructedSource, ValueLocation};
 use crate::{
     BinaryDocument, BinaryError, BinaryErrorKind, BinaryResult, BinaryValue, Document, JsonType,
-    Number, ParseOptions, Path, QueryOptions, QueryOutput, QueryOutputOptions,
+    Number, ParseOptions, Path, QueryOptions,
 };
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -381,14 +381,6 @@ impl Value {
             value.identity = first_identity + index as u64;
         }
         Ok(Selection { values })
-    }
-    pub fn query_output(
-        &self,
-        path: &Path,
-        options: QueryOutputOptions,
-    ) -> BinaryResult<QueryOutput> {
-        let values = path.query_read(self.read(), QueryOptions::default())?;
-        crate::path::build_read_output(values, options)
     }
 }
 impl Selection {

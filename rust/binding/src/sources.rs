@@ -66,88 +66,6 @@ impl GeneratedSourceKind {
     }
 }
 
-pub use query::{JsonTableName, JsonTableColumn, BoundJsonTable};
-
-pub(crate) fn bind_json_table_columns(
-    table: &Node,
-    names_equal: impl Fn(&[u8], &[u8]) -> bool,
-) -> Option<Vec<JsonTableColumn<'_>>> {
-    use parser::expression::{json_column_kind, json_column_name, json_nested_columns, json_path, json_table_columns};
-    use parser::query::identifier_is_quoted;
-    use parser::JsonColumnKind;
-
-    fn append<'sql>(
-        nodes: &'sql [Node],
-        parent: i32,
-        output: &mut usize,
-        layout: &mut Vec<JsonTableColumn<'sql>>,
-        names_equal: &impl Fn(&[u8], &[u8]) -> bool,
-    ) -> Option<()> {
-        for syntax in nodes {
-            let index = layout.len();
-            let id = index as i32 + 1;
-            let kind = json_column_kind(syntax);
-            let (name, name_quoted, name_status) = if kind == JsonColumnKind::Nested {
-                (b"".as_slice(), false, JsonTableName::Valid)
-            } else {
-                let identifier = json_column_name(syntax);
-                let name = identifier.as_text();
-                let status = if name.is_empty() {
-                    JsonTableName::Missing
-                } else if name.ends_with(b" ") {
-                    JsonTableName::TrailingSpace
-                } else if layout.iter().any(|previous| previous.kind != JsonColumnKind::Nested && names_equal(previous.name, name)) {
-                    JsonTableName::Duplicate
-                } else {
-                    JsonTableName::Valid
-                };
-                (name, identifier_is_quoted(identifier), status)
-            };
-            let (column_type, width) = if kind == JsonColumnKind::Nested {
-                (None, ColumnWidth::Default)
-            } else {
-                let (descriptor, width) = json_table_column_type(kind, syntax)?;
-                (Some(descriptor), width)
-            };
-            layout.push(JsonTableColumn {
-                source: crate::source_range(if kind == JsonColumnKind::Nested {
-                    json_path(syntax)
-                } else {
-                    syntax
-                }),
-                column_type,
-                width,
-                id,
-                parent,
-                output: *output,
-                end: index + 1,
-                kind,
-                name,
-                name_quoted,
-                name_status,
-            });
-            if kind == JsonColumnKind::Nested {
-                append(json_nested_columns(syntax), id, output, layout, names_equal)?;
-                layout[index].end = layout.len();
-            } else {
-                *output += 1;
-            }
-        }
-        Some(())
-    }
-
-    let mut layout = Vec::new();
-    let mut next_output = 0;
-    append(
-        json_table_columns(table),
-        0,
-        &mut next_output,
-        &mut layout,
-        &names_equal,
-    )?;
-    Some(layout)
-}
-
 fn coalesced_column_type(
     left: &ColumnRef,
     right: &ColumnRef,
@@ -808,6 +726,11 @@ fn bind_derived_table<'sql>(
     } else {
         None
     };
+    if let Some(position) = table.json_array.filter(|_| query.projection.len() != 1) {
+        return Err(sql_error::Diagnostic::error(
+            sql_error::SqlState::SYNTAX_ERROR, "subquery must return only one column",
+        ).at_offset(position).into());
+    }
     let aliases = table.columns.iter().map(Node::as_text).collect();
     append_derived_table(query, alias, aliases, snapshot, false, table.lateral, table.joined, scope, context)
 }
@@ -942,66 +865,72 @@ fn bind_json_table_source<'sql>(
     context: BindingContext<'_>,
     catalog: &dyn BindingCatalog,
 ) -> error::Result<Option<(RangeTableEntry<'sql>, Vec<Column>)>> {
-    let Some(alias) = table.alias else { return Ok(None) };
-    let name = alias.as_text();
-    let namespace = Namespace { query: Some(frame), ..Namespace::from_tables(scope) };
-    let Some(input) = crate::OperandInput::read(table.document, context) else { return Ok(None) };
-    let document = match input.bind(&namespace, context, ColumnScope::From, catalog) {
-        Ok(Some(document)) if document.value_width() == 1 => document,
-        Ok(_) => return Ok(None),
-        Err(error) if LookupError::missing(&error).is_some() => return Ok(None),
-        Err(error) => return Err(error),
-    };
+    // The row path accepts parentheses around a string constant. Reject
+    // other expressions before resolving names or evaluating their contents.
+    if !table.path.literal().is_some_and(|path| path.kind == parser::LiteralKind::String) {
+        return Err(sql_error::Diagnostic::error(
+            sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+            "only string constants are supported in JSON_TABLE path specification",
+        ).at_offset(table.path.span().start).into());
+    }
+    let name = table.alias.map_or(b"json_table".as_slice(), Node::as_text);
     check_table_alias(scope, &[], name, context)?;
-    let layout = bind_json_table_columns(table.syntax, |left, right| {
-        catalog.identifier_names_equal(left, right)
-    })
-    .ok_or_else(sql_error::unsupported)?;
-    let columns = layout
-        .iter()
-        .filter_map(|column| {
-            column.column_type.clone().map(|column_type| Column {
-                id: column.output as u64,
-                name: column.name.to_vec(),
-                visibility: ColumnVisibility::Visible,
-                not_null_for_read: false,
-                auto_increment: false,
-                generated: false,
-                width: column.width,
-                column_type,
-            })
+    let namespace = Namespace {
+        query: Some(frame),
+        ..Namespace::from_tables(scope)
+    };
+    let (vars, layout, behavior) = table
+        .syntax
+        .json_table_inputs()
+        .ok_or_else(sql_error::syntax)?;
+    let mut values = Vec::new();
+    for node in [table.document, table.path, vars].into_iter().chain(layout) {
+        let Some(input) = OperandInput::read(node, context) else {
+            return Ok(None);
+        };
+        let Some(value) = input.bind(&namespace, context, ColumnScope::From, catalog)? else {
+            return Ok(None);
+        };
+        values.push(value);
+    }
+    let Some(builtins) = catalog.builtins() else {
+        return Ok(None);
+    };
+    let (argument, fields) =
+        crate::sql_json::table(builtins, values, layout, behavior, table.syntax)?;
+    if table.columns.len() > fields.len() {
+        return Err(sql_error::Diagnostic::error(sql_error::SqlState::INVALID_COLUMN_REFERENCE,
+            format!("JSON_TABLE function has {} columns available but {} columns specified",
+                fields.len(), table.columns.len())).into());
+    }
+    let columns: Vec<_> = fields
+        .into_iter()
+        .enumerate()
+        .map(|(index, (name, ty))| Column {
+            id: index as u64,
+            name: table.columns.get(index).map_or_else(|| name.into_bytes(), |n| n.as_text().to_vec()),
+            visibility: ColumnVisibility::Visible,
+            not_null_for_read: false,
+            auto_increment: false,
+            generated: false,
+            width: ColumnWidth::Default,
+            column_type: ColumnDesc::new(ty, true),
         })
         .collect();
-    // SQL type construction and path validation can fail before a projection diagnostic.
-    frame.deferred_child_checks.set(true);
-    Ok(Some((RangeTableEntry::JsonTable(BoundJsonTable {
-        name, document, path: crate::source_range(table.path), columns: layout,
-    }), columns)))
-}
-
-fn json_table_column_type(
-    kind: parser::JsonColumnKind,
-    node: &Node,
-) -> Option<(ColumnDesc, ColumnWidth)> {
-    use ::sql_types::IntegerWidth;
-    let (sql_type, precision) = if kind == parser::JsonColumnKind::Ordinality {
-        (
-            Oid::INT8.sql_type(),
-            crate::types::integer_display_precision(IntegerWidth::I32),
-        )
-    } else {
-        let syntax = parser::expression::type_syntax(parser::expression::json_column_type(node));
-        let integer = syntax.integer_declaration().ok()??.bind().ok()?;
-        let sql_type = syntax.integer_sql_type()?;
-        let precision = integer
-            .declared_display_width
-            .unwrap_or_else(|| crate::types::integer_display_precision(integer.integer_type));
-        (sql_type, precision)
-    };
-    Some((
-        ColumnDesc::new(sql_type, true),
-        ColumnWidth::declared(precision, precision.into()),
-    ))
+    Ok(Some((
+        RangeTableEntry::Generator {
+            origins: Vec::new(),
+            columns: columns.iter().map(|c| c.name.clone()).collect(),
+            cast: false,
+            argument,
+            alias: Cow::Borrowed(name),
+            name: b"json_table",
+            generated_id: None,
+            function_source: true,
+            ordinality: false,
+        },
+        columns,
+    )))
 }
 
 pub(crate) enum OutputNames<'a> {

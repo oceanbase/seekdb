@@ -78,3 +78,8 @@ SELECT count(*) AS mismatched
  WHERE t1.typdelim <> t2.typdelim;
 
 DROP TABLE box_array_store;
+DROP TABLE typdelim_row;
+DROP TYPE typdelim_range;
+DROP DOMAIN typdelim_box;
+DROP DOMAIN typdelim_int;
+DROP TYPE typdelim_enum;

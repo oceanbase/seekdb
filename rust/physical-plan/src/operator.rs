@@ -53,8 +53,31 @@ pub struct FulltextSearch {
     pub search: Box<[u8]>,
 }
 
-#[derive(Clone, Copy)]
+/// Boolean combinations of terms and inclusive term ranges on one inverted index.
+#[derive(Clone)]
+pub enum PostingQuery {
+    Term(values::ScalarValue),
+    Range(values::ScalarValue, values::ScalarValue),
+    All(Vec<Self>),
+    Any(Vec<Self>),
+}
+
+/// A necessary scalar term and the full object path/value it must prove.
+#[derive(Clone)]
+pub struct PostingProof {
+    pub term: values::ScalarValue,
+    pub witness: Box<[u8]>,
+}
+
+#[derive(Clone)]
 pub enum HeapFetch {
+    Inverted {
+        predicate: usize,
+        query: Box<PostingQuery>,
+        /// Only a complete predicate on an otherwise covered scan may
+        /// accept a matching posting payload without fetching the heap.
+        proofs: Option<Box<[PostingProof]>>,
+    },
     Condition(usize),
     /// The two bounds are inclusive endpoints of the same signed tuple key.
     BoundedRange,
@@ -197,6 +220,7 @@ pub struct BoundSortKey<'a> {
 
 enum BoundComparison {
     Signed,
+    Jsonb,
     Text(charset::TextCollation),
     General,
 }
@@ -214,7 +238,10 @@ impl BoundSortKey<'_> {
             BoundComparison::Signed => left.as_i64()?.zip(right.as_i64()?).map(|(a, b)| a.cmp(&b)),
             BoundComparison::Text(rule) => left.as_bytes()?.zip(right.as_bytes()?)
                 .map(|(a, b)| rule.compare(a, b)),
-            BoundComparison::General => None,
+            BoundComparison::Jsonb if !left.is_null() && !right.is_null() => {
+                Some(left.compare_jsonb(right)?.cmp(&0))
+            }
+            BoundComparison::Jsonb | BoundComparison::General => None,
         })
     }
 }
@@ -231,6 +258,7 @@ impl SortKey {
                 let declaration = &column.sql_type;
                 let comparison = match (key.comparison, declaration.builtin()) {
                     (SortComparison::Default, Some(Oid::INT2 | Oid::INT4 | Oid::INT8)) => BoundComparison::Signed,
+                    (SortComparison::Default, Some(Oid::JSONB)) => BoundComparison::Jsonb,
                     (SortComparison::Default, Some(Oid::TEXT | Oid::VARCHAR)) => declaration.text_collation()
                         .map_or(BoundComparison::General, BoundComparison::Text),
                     _ => BoundComparison::General,
@@ -250,7 +278,7 @@ pub struct GroupingSet {
 /// Integer arrays are canonicalized on input, including bounds and NULLs.
 pub fn hashable_group_column(ty: &SqlType) -> bool {
     use sql_types::Oid;
-    ty.is_signed_integer() || ty.is_decimal() || matches!(ty.builtin(), Some(Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::INT8_ARRAY))
+    ty.is_signed_integer() || ty.is_decimal() || matches!(ty.builtin(), Some(Oid::JSONB | Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::INT8_ARRAY))
         || (ty.builtin() == Some(Oid::TEXT)
         && ty.text_collation() == Some(charset::TextCollation::C))
 }
@@ -544,6 +572,26 @@ pub enum ProjectionItem {
 }
 
 impl Projection {
+    /// Referenced input positions before sorting and deduplication.
+    pub fn input_slots(&self) -> Vec<usize> {
+        let mut slots = Vec::new();
+        match self {
+            Self::Prefix(width) => slots.extend(0..*width),
+            Self::Expressions { items, .. } => {
+                for item in items {
+                    match item {
+                        ProjectionItem::Forward(slot) => slots.push(slot.0),
+                        ProjectionItem::Constant(_) => (),
+                        ProjectionItem::Compute { expr, .. } => {
+                            expr.visit_inputs(&mut |slot| slots.push(slot.0));
+                        }
+                    }
+                }
+            }
+        }
+        slots
+    }
+
     /// A contiguous prefix can be returned in the child's output buffer.
     pub fn prefix_width(&self) -> Option<usize> {
         match self {
@@ -1087,11 +1135,11 @@ impl<T, I> Operator<T, I> {
         match self {
             Self::Scan { access: ScanAccess::Secondary {
                 key: IndexSearch::Tuple(TupleSearch {
-                    heap: Some(HeapFetch::BitmapRecheck { predicate, .. }), ..
+                    heap: Some(HeapFetch::BitmapRecheck { predicate, .. } | HeapFetch::Inverted { predicate, .. }), ..
                 }), ..
             }, .. } => Some(*predicate),
             Self::Scan { access: ScanAccess::BitmapOr(paths), .. } => match paths.first()?.1.heap {
-                Some(HeapFetch::BitmapRecheck { predicate, .. }) => Some(predicate),
+                Some(HeapFetch::BitmapRecheck { predicate, .. } | HeapFetch::Inverted { predicate, .. }) => Some(predicate),
                 _ => None,
             },
             _ => None,
@@ -1296,22 +1344,7 @@ pub fn scan_slots<T, I>(mut node: &crate::Operator<T, I>) -> Option<Vec<usize>> 
     loop {
         match node {
             Operator::Projection { expressions, .. } => {
-                let mut slots = Vec::new();
-                match expressions {
-                    Projection::Prefix(width) => slots.extend(0..*width),
-                    Projection::Expressions { items, .. } => {
-                        for item in items {
-                            match item {
-                                ProjectionItem::Forward(slot) => slots.push(slot.0),
-                                ProjectionItem::Constant(_) => (),
-                                ProjectionItem::Compute { expr, .. } => {
-                                    expr.visit_inputs(&mut |slot| slots.push(slot.0));
-                                }
-                            }
-                        }
-                    }
-                }
-                selected = Some(slots);
+                selected = Some(expressions.input_slots());
             }
             Operator::Filter { predicates, .. } => {
                 if let Some(slots) = &mut selected {

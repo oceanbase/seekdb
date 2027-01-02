@@ -704,6 +704,17 @@ fn bounded_reads_preserve_snapshot_versions_and_range_edges_after_reopen() {
     for (snapshot, version) in [(&held, 37), (&db.snapshot(None).unwrap(), 95)] {
         let view = db.read(id, snapshot, None).unwrap();
         for reverse in [false, true] {
+            let mut point = view.scan(ScanRange {
+                lower: Bound::Included(b"k"),
+                upper: Bound::Included(b"k"),
+                reverse,
+                limit: 2,
+            }).unwrap();
+            let (key, row) = point.next().unwrap().unwrap();
+            assert_eq!(key, b"k");
+            assert_eq!(&*row.value, values[version]);
+            assert!(point.next().is_none());
+
             let mut expected = [
                 (keys[1022].as_slice(), 1022),
                 (keys[1023].as_slice(), 1023),
@@ -749,6 +760,44 @@ fn bounded_reads_preserve_snapshot_versions_and_range_edges_after_reopen() {
                 let pages = engine::thread_block_reads() - before;
                 assert!((1..8).contains(&pages), "short scan read {pages} pages");
             }
+        }
+    }
+}
+
+#[test]
+fn overlapping_batch_edges_resolve_versions_in_both_directions() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    let keys: Vec<_> = (0u32..96).map(u32::to_be_bytes).collect();
+    // The first two batches share their endpoint. The last one starts
+    // inside the second batch and supersedes both an interior and a tail row.
+    for (range, value) in [(0..33, b"a"), (32..65, b"b"), (60..96, b"c")] {
+        let tx = begin(&db);
+        write_rows(&db, &tx, id, keys[range].iter().map(|key| Mutation::put(key, value)));
+        db.commit(&tx).unwrap();
+        flush(&db, id);
+    }
+    let snapshot = db.snapshot(None).unwrap();
+    let tx = begin(&db);
+    db.write(&tx, id, Mutation::delete_row(&keys[32], Some(&keys[32]), b"b")).unwrap();
+    db.commit(&tx).unwrap();
+    let current = db.snapshot(None).unwrap();
+    for (view, deleted) in [(&snapshot, false), (&current, true)] {
+        let reader = db.read(id, view, None).unwrap();
+        for reverse in [false, true] {
+            let mut scan = reader.scan(ScanRange {
+                lower: Bound::Unbounded, upper: Bound::Unbounded, reverse, limit: usize::MAX,
+            }).unwrap();
+            for offset in 0..keys.len() {
+                let i = if reverse { keys.len() - 1 - offset } else { offset };
+                if deleted && i == 32 { continue; }
+                let (key, row) = scan.next().unwrap().unwrap();
+                assert_eq!(key, keys[i]);
+                let expected = if i < 32 { b"a" } else if i < 60 { b"b" } else { b"c" };
+                assert_eq!(&*row.value, expected);
+            }
+            assert!(scan.next().is_none());
         }
     }
 }
@@ -1566,6 +1615,26 @@ fn projected_scans_preserve_selected_values_and_keys_across_blocks() {
     }
     db.commit(&tx).unwrap();
     drop(tx);
+    // A raw scan must omit unselected fields even when a complete
+    // immutable version is available in memory. Alternate pull styles
+    // across an overlay page boundary before flushing the same data.
+    {
+        let snapshot = db.snapshot(None).unwrap();
+        let reader = db.read(id, &snapshot, Some(&[18, 19])).unwrap();
+        let mut rows = reader.scan(ScanRange {
+            lower: Bound::Unbounded, upper: Bound::Unbounded, reverse: false, limit: 200,
+        }).unwrap();
+        for n in 0u64..200 {
+            if n % 2 == 0 {
+                let row = rows.next_with(|_, _, bytes| bytes.to_vec()).unwrap().unwrap();
+                assert_eq!(row, image(n, false));
+            } else {
+                let (_, row) = rows.next().unwrap().unwrap();
+                assert_eq!(&*row.value, image(n, false));
+            }
+        }
+        assert!(rows.next().is_none());
+    }
     flush(&db, id);
     db.checkpoint().unwrap();
     drop(db);
@@ -1582,6 +1651,33 @@ fn projected_scans_preserve_selected_values_and_keys_across_blocks() {
             reverse,
             limit: 200,
         };
+        // Alternate projected and raw pulls on the same bounded snapshot.
+        {
+            use storage_row::{RowRead, RowScan};
+            let mut scan = RowRead::scan(&reader, range()).unwrap();
+            for i in 0..200u64 {
+                let n = if reverse { 384 - i } else { 32 + i };
+                if i % 17 == 0 {
+                    let (key, bytes) = scan.next().unwrap().unwrap();
+                    assert_eq!(key, n.to_be_bytes());
+                    assert_eq!(&*bytes, image(n, false));
+                    continue;
+                }
+                scan.next_for_decode(|key, input| {
+                    assert_eq!(key, n.to_be_bytes());
+                    let mut seen = Vec::new();
+                    layout.visit_with_writer(input, Some(&[18, 19]), |id, v| {
+                        seen.push((id, v.map(<[u8]>::to_vec)));
+                        Some(())
+                    }).unwrap();
+                    let text: Option<&[u8]> = match n % 3 {
+                        0 => None, 1 => Some(b""), _ => Some(b"present"),
+                    };
+                    assert_eq!(seen, [(18, text.map(<[u8]>::to_vec)), (19, Some(n.to_le_bytes().to_vec()))]);
+                }).unwrap().unwrap();
+            }
+            assert!(scan.next().is_none());
+        }
         let mut visited = 0u64;
         reader.scan(range()).unwrap().try_for_each_row(|key, _, value| {
             let n = if reverse { 384 - visited } else { 32 + visited };
@@ -1834,6 +1930,51 @@ fn workers_keep_the_pinned_reader_across_checkpoint() {
         without_base(),
         Err(engine::TabletError::Transaction(engine::TransactionError::Internal(_)))
     ));
+}
+
+#[test]
+fn snapshot_range_resolves_flushed_statements_before_applying_the_limit() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    test_support::set_memory_budget(&db, 0);
+    let tx = begin(&db);
+    for key in [b"a", b"b", b"c", b"d", b"e"] {
+        db.write(&tx, id, Mutation::put(key, key)).unwrap();
+    }
+    db.commit(&tx).unwrap();
+    flush(&db, id);
+    let old = db.snapshot(None).unwrap();
+    let tx = begin(&db);
+    db.write(&tx, id, Mutation::put(b"b", b"first")).unwrap();
+    flush(&db, id);
+    db.write(&tx, id, Mutation::put(b"b", b"last")).unwrap();
+    db.write(&tx, id, Mutation::delete_row(b"c", Some(b"c"), b"c")).unwrap();
+    flush(&db, id);
+    db.savepoint_named(&tx, b"s").unwrap();
+    db.write(&tx, id, Mutation::put(b"c", b"undone")).unwrap();
+    flush(&db, id);
+    db.rollback_to_named(&tx, b"s").unwrap();
+    let scan = |snapshot: &Snapshot, reverse| {
+        let mut rows = db.read(id, snapshot, None).unwrap().scan(ScanRange {
+            lower: Bound::Excluded(b"a"),
+            upper: Bound::Excluded(b"e"),
+            reverse,
+            limit: 2,
+        }).unwrap();
+        let mut values = Vec::new();
+        while let Some(value) = rows.next_with(|_, _, value| value.to_vec()).unwrap() {
+            values.push(value);
+        }
+        values
+    };
+    assert_eq!(scan(&db.snapshot(Some(&tx)).unwrap(), false), [b"last".to_vec(), b"d".to_vec()]);
+    db.commit(&tx).unwrap();
+    let now = db.snapshot(None).unwrap();
+    assert_eq!(scan(&old, true), [b"d", b"c"]);
+    assert_eq!(scan(&old, false), [b"b", b"c"]);
+    assert_eq!(scan(&now, true), [b"d".to_vec(), b"last".to_vec()]);
+    assert_eq!(scan(&now, false), [b"last".to_vec(), b"d".to_vec()]);
 }
 
 #[test]
@@ -2987,6 +3128,22 @@ fn point_lookups_skip_absent_binary_keys_after_recovery() {
     }
     let pages = engine::thread_block_reads() - before;
     assert!(pages < 128, "512 absent keys read {pages} pages");
+    // A bitmap heap fetch scans all versions of a single locator. A
+    // different set of cold gaps must also avoid reading unrelated data.
+    let before = engine::thread_block_reads();
+    for i in (16u32..16_384).step_by(32) {
+        let key = (2 * i + 1).to_be_bytes();
+        let mut rows = reader.scan(ScanRange {
+            lower: Bound::Included(&key),
+            upper: Bound::Included(&key),
+            reverse: i & 32 != 0,
+            limit: usize::MAX,
+        }).unwrap();
+        assert!(rows.next().is_none());
+    }
+    let pages = engine::thread_block_reads() - before;
+    assert!(pages < 128, "512 absent version ranges read {pages} pages");
+
     // Revisit a subset that fits the small file-local cache.
     let hot = keys.iter().zip(&values).take(512);
     for (key, expected) in hot.clone() {
@@ -3001,6 +3158,23 @@ fn point_lookups_skip_absent_binary_keys_after_recovery() {
         assert_eq!(&*rows[0].as_ref().unwrap().value, expected.as_slice());
     }
     assert_eq!(engine::thread_block_reads(), before);
+
+    // A single-locator range needs every visible version. Reuse the
+    // same hot children even when the requested scan direction changes.
+    for (i, (key, expected)) in keys.iter().zip(&values).take(512).enumerate() {
+        let mut scan = reader.scan(ScanRange {
+            lower: Bound::Included(key),
+            upper: Bound::Included(key),
+            reverse: i % 2 == 0,
+            limit: usize::MAX,
+        }).unwrap();
+        let (found, row) = scan.next().unwrap().unwrap();
+        assert_eq!(found.as_slice(), key);
+        assert_eq!(row.value.as_ref(), expected.as_slice());
+        assert!(scan.next().is_none());
+    }
+    let pages = engine::thread_block_reads() - before;
+    assert!(pages < 128, "hot version ranges read {pages} pages");
 }
 
 #[test]
@@ -3319,4 +3493,62 @@ fn block_sample_ranges_cover_a_flushed_interval_once_in_key_order() {
         next = end;
     }
     assert_eq!(next, keys[240]);
+}
+
+#[test]
+fn wide_pending_rows_preserve_scan_order_visibility_and_recovery() {
+    use storage_row::{Column, Encoder, Layout, StorageType};
+    let dir = tempdir().unwrap();
+    let image = |n: u8| {
+        let mut fields = Encoder::with_capacity(2400);
+        fields.push(17, Some(&[n; 2304])).unwrap();
+        fields.finish_image(0).unwrap()
+    };
+    let id = {
+        let db = open(dir.path(), true);
+        let ddl = begin(&db);
+        let id = db.stage_create_tablet(&ddl).unwrap().id();
+        let column = |id, storage_type| Column {
+            id, storage_type, nullable: false, added: 0, dropped: None, missing: None,
+        };
+        let layout = Layout::new(0, vec![column(16, StorageType::I64), column(17, StorageType::Bytes)]).unwrap();
+        db.stage_layout(&ddl, id, Some(&layout)).unwrap();
+        db.commit(&ddl).unwrap();
+        db.checkpoint().unwrap();
+        test_support::set_memory_budget(&db, 0);
+        let owner = begin(&db);
+        let inputs: Vec<_> = (1..=96).map(|n| ([n], image(n))).collect();
+        write_rows(&db, &owner, id, inputs.iter().map(|(k, v)| Mutation::put(k, v)));
+        flush(&db, id);
+        db.savepoint_named(&owner, b"original").unwrap();
+        db.write(&owner, id, Mutation::put(&[32], &image(201))).unwrap();
+        flush(&db, id);
+        let at = |tx: Option<&Transaction>| {
+            db.read(id, &db.snapshot(tx).unwrap(), None).unwrap()
+                .get_many(&[&[32]]).unwrap().pop().unwrap().map(|r| r.value.to_vec())
+        };
+        assert_eq!(at(Some(&owner)), Some(image(201)));
+        assert_eq!(at(None), None);
+        db.rollback_to_named(&owner, b"original").unwrap();
+        let scan = db.read(id, &db.snapshot(Some(&owner)).unwrap(), None).unwrap();
+        let mut rows = scan.scan(ScanRange {
+            lower: Bound::Included(&[11]), upper: Bound::Excluded(&[87]), reverse: true, limit: 100,
+        }).unwrap();
+        for n in (11..87).rev() {
+            let item = rows.next_with(|k, _, v| (k.to_vec(), v.to_vec())).unwrap();
+            assert_eq!(item, Some((vec![n], image(n))));
+        }
+        assert!(rows.next().is_none());
+        drop(rows);
+        drop(scan);
+        db.commit(&owner).unwrap();
+        assert_eq!(at(None), Some(image(32)));
+        db.checkpoint().unwrap();
+        id
+    };
+    let db = open(dir.path(), false);
+    let read = db.read(id, &db.snapshot(None).unwrap(), None).unwrap();
+    let rows = read.get_many(&[&[96], &[32], &[1], &[97]]).unwrap();
+    let found = rows.into_iter().map(|r| r.map(|r| r.value.to_vec())).collect::<Vec<_>>();
+    assert_eq!(found, [Some(image(96)), Some(image(32)), Some(image(1)), None]);
 }

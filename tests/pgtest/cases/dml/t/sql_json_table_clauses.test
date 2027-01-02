@@ -1,0 +1,16 @@
+--disable_query_log
+--error 42601
+SELECT * FROM JSON_TABLE('[]','strict $.a' COLUMNS(v int PATH '$') DEFAULT 1 ON ERROR);
+--error 42601
+SELECT * FROM JSON_TABLE('[]','strict $.a' COLUMNS(v int PATH '$') NULL ON ERROR);
+SELECT count(*) AS n FROM JSON_TABLE('[]','strict $.a' COLUMNS(v int PATH '$') EMPTY ARRAY ON ERROR);
+--error 42712
+SELECT * FROM JSON_TABLE('[]','$' AS a COLUMNS(a int PATH '$'));
+--error 42712
+SELECT * FROM JSON_TABLE('[]','$' COLUMNS(a int PATH '$',NESTED PATH '$' AS a COLUMNS(j int PATH '$')));
+--error 42601
+SELECT * FROM JSON_TABLE('[]','$' COLUMNS(id FOR ORDINALITY, id2 FOR ORDINALITY));
+--error 42P10
+SELECT * FROM JSON_TABLE('[]','$' COLUMNS(v int PATH '$')) AS j (i,n);
+SELECT j.v1,j.ord FROM JSON_TABLE('[1,3]','$[*]' COLUMNS(ord FOR ORDINALITY, v int PATH '$')) AS j (ord,v1);
+SELECT j.i,j.v FROM JSON_TABLE('[1,3]','$[*]' COLUMNS(ord FOR ORDINALITY, v int PATH '$')) AS j (i);

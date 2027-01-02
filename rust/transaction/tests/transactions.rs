@@ -99,6 +99,48 @@ fn write(
 }
 
 #[test]
+fn private_catalog_changes_only_hide_affected_slots() {
+    let (_dir, engine) = new_engine();
+    let initial = engine.snapshot(None).unwrap();
+    let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    write(&engine, &tx, TabletId(20), &[Mutation::put(b"a", b"first")]).unwrap();
+    engine.invalidate_on_commit(&tx, &[7]).unwrap();
+    let private = engine.catalog_snapshot(&tx).unwrap();
+    assert_eq!(private.catalog_generation(), None);
+    assert_eq!(private.cache_generation(7), None);
+    let visible = initial.cache_generation(8).unwrap();
+    assert_eq!(private.cache_generation(8), Some(visible));
+
+    let other = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    write(&engine, &other, TabletId(20), &[Mutation::put(b"b", b"other")]).unwrap();
+    engine.invalidate_on_commit(&other, &[8]).unwrap();
+    engine.commit(&other).unwrap();
+    assert_eq!(private.cache_generation(8), None);
+    let fresh = engine.catalog_snapshot(&tx).unwrap();
+    let published = engine.snapshot(None).unwrap().cache_generation(8).unwrap();
+    assert!(published > visible);
+    assert_eq!(fresh.cache_generation(8), Some(published));
+    assert_eq!(fresh.cache_generation(7), None);
+
+    engine.invalidate_on_commit(&tx, &[9]).unwrap();
+    let updated = engine.snapshot(Some(&tx)).unwrap();
+    assert_eq!(updated.cache_generation(9), None);
+    assert_eq!(updated.cache_generation(7), None);
+    assert_eq!(updated.catalog_generation(), None);
+    engine.commit(&tx).unwrap();
+    assert_eq!(updated.cache_generation(7), None);
+    assert_eq!(updated.cache_generation(9), None);
+    assert_eq!(initial.cache_generation(9), None);
+
+    let aborted = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    engine.invalidate_on_commit(&aborted, &[8]).unwrap();
+    let held = engine.catalog_snapshot(&aborted).unwrap();
+    engine.abort(&aborted).unwrap();
+    assert_eq!(held.cache_generation(8), None);
+    assert_eq!(engine.snapshot(None).unwrap().cache_generation(8), Some(published));
+}
+
+#[test]
 fn row_writes_preserve_catalog_cache_visibility_until_catalog_changes() {
     let (_dir, engine) = new_engine();
     let initial = engine.snapshot(None).unwrap();
@@ -1265,7 +1307,7 @@ fn batch_reads_keep_duplicates_gaps_and_order_across_sealed_indexes() {
             let expected = inputs.iter().map(|k| expected_value(k[0])).collect::<Vec<_>>();
             assert_eq!(engine.reader().read_batch(snapshot, id, &keys).unwrap(), expected);
             let overlay = lease.read_changes(&keys).unwrap().into_iter()
-                .map(|change| change.and_then(|c| c.value)).collect::<Vec<_>>();
+                .map(|change| change.and_then(|c| c.value).map(|value| value.to_vec())).collect::<Vec<_>>();
             assert_eq!(overlay, expected);
             inputs.reverse();
         }

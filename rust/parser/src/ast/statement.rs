@@ -133,6 +133,16 @@ pub struct ViewDefinition<'a> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TransactionCommand {
+    None,
+    Begin,
+    PrepareTransaction,
+    Commit,
+    Rollback,
+    Chain { commit: bool },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TransactionIsolation {
     Default,
     ReadUncommitted,

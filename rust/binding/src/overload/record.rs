@@ -214,7 +214,11 @@ pub(crate) fn bind_json_rows(
     use sql_types::postgres::routines::SessionFunction;
     let mut direct = false;
     let (values, keys): (&mut [Expr], bool) = match expr {
-        Expr::Call { function: Function::JsonArray { .. }, operands, .. } => (operands, false),
+        Expr::Call { function: Function::SqlJson(options), operands, .. } => match options.op {
+            sql_types::postgres::sql_json::Operation::Array => (operands, false),
+            sql_types::postgres::sql_json::Operation::Object => (operands, true),
+            _ => return Ok(()),
+        },
         Expr::Call { function, operands, .. } => match function.implementation() {
             Some(Implementation::Session(SessionFunction::ToJson(_))) => {
                 direct = true;
@@ -337,8 +341,11 @@ pub(super) fn cast(catalog: &dyn Builtins, value: Expr, oid: Oid, context: Coerc
                 operands, nullable: false, .. } = &value {
                 let source_fields = catalog.composite_fields(source.oid())?;
                 let mut projected = Vec::with_capacity(fields.len());
-                if operands.len() != source_fields.len() || operands.iter().any(Expr::is_volatile) {
+                if operands.len() != source_fields.len() {
                     return Err(sql_error::unsupported());
+                }
+                if operands.iter().any(Expr::is_volatile) {
+                    return super::call(Function::Cast, vec![value], target);
                 }
                 for field in &fields {
                     let i = source_fields.iter().position(|f| f == field).ok_or_else(sql_error::invalid_row)?;
@@ -346,6 +353,9 @@ pub(super) fn cast(catalog: &dyn Builtins, value: Expr, oid: Oid, context: Coerc
                 }
                 return construct(Function::Record, projected, oid);
             }
+            // Evaluate arbitrary child expressions once. Rebuilding a ROW from
+            // individual field reads would also lose a NULL composite.
+            return super::call(Function::Cast, vec![value], target);
         }
         return Err(Diagnostic::error(
             SqlState::CANNOT_COERCE,

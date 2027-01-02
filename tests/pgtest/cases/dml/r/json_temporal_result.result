@@ -1,0 +1,12 @@
+local_text	doc	binary_doc
+2018-02-20 18:34:56-08	"2018-02-21T02:34:56+00:00"	"2018-02-21T02:34:56+00:00"
+summer	winter
+19:34:56-07	18:34:56-08
+local_text	explicit_offset
+2018-02-20 18:34:56-08	"2018-02-21T12:34:56+10:00"
+wrapped
+["2018-02-21T02:34:56+00:00"]
+future	past
+infinity	-infinity
+local_text	utc_text
+Tue Feb 20 18:34:56 2018 PST	2018-02-21T02:34:56+00:00

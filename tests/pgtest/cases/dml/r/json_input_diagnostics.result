@@ -20,3 +20,7 @@ message	detail	hint	sql_error_code
 invalid input syntax for type json	Token "世界" is invalid.	NULL	22P02
 valid
 t
+raw_number	numeric_overflow	digits
+t	f	401
+no_whole	no_fraction	no_exponent	trailing_comma
+f	f	f	f

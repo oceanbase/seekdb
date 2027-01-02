@@ -14,7 +14,7 @@
 
 //! Physical types describe stored bytes. SQL names and expressions stay above storage.
 
-use crate::{Fields, Selection};
+use crate::{Fields, RowInput, RowView, Selection};
 
 /// Payload encoding shared by table rows and storage blocks.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -45,10 +45,12 @@ pub struct Column {
 }
 
 impl Column {
+    #[inline]
     pub fn present(&self, generation: u32) -> bool {
         self.added <= generation && self.dropped.is_none_or(|end| generation < end)
     }
 
+    #[inline]
     fn accepts(&self, value: Option<&[u8]>) -> bool {
         match value {
             None => self.nullable,
@@ -66,6 +68,13 @@ impl Column {
 pub struct Layout {
     generation: u32,
     columns: Box<[Column]>,
+}
+
+enum ImageRead {
+    Complete,
+    Projected,
+    // A pinned complete image may carry a validated directory.
+    Resident,
 }
 
 impl Layout {
@@ -176,7 +185,7 @@ impl Layout {
         selection: Selection<'_>,
         emit: impl FnMut(u32, Option<&'a [u8]>) -> Option<()>,
     ) -> Option<()> {
-        self.visit_image(row, selection, false, emit).map(drop)
+        self.visit_image(row, selection, ImageRead::Complete, emit).map(drop)
     }
 
     /// Visit an image where unselected fields were omitted by the reader.
@@ -184,48 +193,54 @@ impl Layout {
         &'a self, row: &'a [u8], ids: &[u32],
         emit: impl FnMut(u32, Option<&'a [u8]>) -> Option<()>,
     ) -> Option<()> {
-        self.visit_image(row, Selection::Only(ids), true, emit).map(drop)
+        self.visit_image(row, Selection::Only(ids), ImageRead::Projected, emit).map(drop)
     }
 
     /// Decode the stored columns and the originating transaction, if selected.
     /// Covering indexes contain column projections without transaction IDs.
     pub fn visit_with_writer<'a>(
-        &'a self, row: &'a [u8], selected: Option<&[u32]>,
+        &'a self, row: RowInput<'a>, selected: Option<&[u32]>,
         emit: impl FnMut(u32, Option<&'a [u8]>) -> Option<()>,
     ) -> Option<Option<u32>> {
-        self.visit_image(row, selected.map_or(Selection::All, Selection::Only), selected.is_some(), emit)
+        let selection = selected.map_or(Selection::All, Selection::Only);
+        let writer = match row {
+            RowInput::Image(view) => {
+                let mode = match (selected, view) {
+                    (None, _) => ImageRead::Complete,
+                    (Some(_), RowView::Unprojected(_)) => ImageRead::Resident,
+                    (Some(_), _) => ImageRead::Projected,
+                };
+                self.visit_image(view.bytes(), selection, mode, emit)?
+            }
+            RowInput::Columns { generation, writer, fields } => {
+                let mut fields = fields.iter().copied();
+                self.visit_columns(generation, selection, selected.is_some(), |_| fields.next(), emit)?;
+                if fields.next().is_some() { return None; }
+                writer
+            }
+        };
+        Some(writer.filter(|_| selection.includes(Self::WRITER_XID)))
     }
 
     fn visit_image<'a>(
-        &'a self, row: &'a [u8], selection: Selection<'_>, projected: bool,
-        mut emit: impl FnMut(u32, Option<&'a [u8]>) -> Option<()>,
+        &'a self, row: &'a [u8], selection: Selection<'_>, mode: ImageRead,
+        emit: impl FnMut(u32, Option<&'a [u8]>) -> Option<()>,
     ) -> Option<Option<u32>> {
         let mut fields = Fields::new(row)?;
         let generation = if self.generation == 0 {
             0
         } else {
             // Every complete image carries a fixed-width generation trailer.
-            u32::from_le_bytes(*row.last_chunk()?)
+            fields.generation()?
         };
-        if generation > self.generation {
-            return None;
-        }
-        for c in &self.columns[1..] {
-            if projected && !selection.includes(c.id) { continue; }
-            let value = if c.present(generation) {
-                let (id, value) = fields.next_value()??;
-                if id != c.id || !c.accepts(value) {
-                    return None;
-                }
-                value
-            } else {
-                c.missing.as_deref()
-            };
-            if c.present(self.generation) && selection.includes(c.id) {
-                emit(c.id, value)?;
-            }
-        }
-        let mut trailer = fields.next_value()??;
+        let mut trailer = if matches!(mode, ImageRead::Resident) && !fields.directory.is_empty() {
+            self.visit_columns(generation, selection, true, |id| fields.advance_to(id), emit)?;
+            fields.advance_to(Self::WRITER_XID)?
+        } else {
+            self.visit_columns(generation, selection, matches!(mode, ImageRead::Projected),
+                |_| fields.next_value().flatten(), emit)?;
+            fields.next_value()??
+        };
         let writer = if trailer.0 == Self::WRITER_XID {
             let xid = match trailer.1 {
                 Some(bytes) => Some(u32::from_le_bytes(bytes.try_into().ok()?)),
@@ -242,5 +257,64 @@ impl Layout {
             return None;
         }
         Some(writer)
+    }
+
+    // Apply the same schema history and type checks to both sources.
+    #[inline]
+    fn visit_columns<'a>(
+        &'a self, generation: u32, selection: Selection<'_>, projected: bool,
+        mut next: impl FnMut(u32) -> Option<(u32, Option<&'a [u8]>)>,
+        mut emit: impl FnMut(u32, Option<&'a [u8]>) -> Option<()>,
+    ) -> Option<()> {
+        if generation > self.generation {
+            return None;
+        }
+        let mut visit = |c: &'a Column, selected: bool| {
+            let value = if c.present(generation) {
+                let (id, value) = next(c.id)?;
+                if id != c.id || !c.accepts(value) {
+                    return None;
+                }
+                value
+            } else {
+                c.missing.as_deref()
+            };
+            if selected && c.present(self.generation) {
+                emit(c.id, value)?;
+            }
+            Some(())
+        };
+        let mut columns = &self.columns[1..];
+        // A projected source has already omitted the other fields. Jump
+        // over gaps in physical ID order, consuming a repeated ID only once.
+        // Complete images still require validation of every stored field.
+        if let (true, Selection::Only(ids)) = (projected, selection) {
+            if ids.is_sorted() {
+                for &id in ids {
+                    if let Some(first) = columns.first().filter(|c| c.id < id) {
+                        let offset = (id - first.id) as usize;
+                        let skip = if columns.get(offset).is_some_and(|c| c.id == id) {
+                            offset
+                        } else {
+                            columns.partition_point(|c| c.id < id)
+                        };
+                        columns = &columns[skip..];
+                    }
+                    let Some((c, rest)) = columns.split_first() else { break };
+                    if c.id == id {
+                        visit(c, true)?;
+                        columns = rest;
+                    }
+                }
+                return Some(());
+            }
+        }
+        for c in columns {
+            let selected = selection.includes(c.id);
+            if !projected || selected {
+                visit(c, selected)?;
+            }
+        }
+        Some(())
     }
 }

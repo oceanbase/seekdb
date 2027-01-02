@@ -85,7 +85,6 @@ pub fn normalize(block: &mut Query<'_>) {
             }
             RangeTableEntry::Values { cells, .. } => cells.iter_mut().for_each(expression),
             RangeTableEntry::Generator { argument, .. } => expression(argument),
-            RangeTableEntry::JsonTable(table) => expression(&mut table.document),
             RangeTableEntry::CommonTable { .. } | RangeTableEntry::WorkingTable { .. } => {}
         }
     }

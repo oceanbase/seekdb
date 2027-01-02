@@ -110,6 +110,12 @@ impl RowCodec {
         decode_signed(split_locator(true, key, payload)?.0)
     }
 
+    /// Unlike unique keys and INCLUDE indexes, compact GIN postings
+    /// have a fixed signed suffix even when their payload is nonempty.
+    pub fn signed_posting(key: &[u8]) -> Result<i64, Error> {
+        Self::signed_index_locator(key, &[])
+    }
+
     fn index_payload(&self, primary: &[u8], in_key: bool, has_image: bool) -> Option<Vec<u8>> {
         if primary.is_empty() { return None; }
         if self.compact_primary() {
@@ -274,21 +280,45 @@ impl IndexTarget {
                 }
                 _ => return Err(Error::InvalidRow),
             };
+            if let Some(class) = self.encoding.jsonb_class() {
+                if field.is_null() { return Ok(Default::default()); }
+                let document = field.json_storage(sql_types::Oid::JSONB).map_err(|_| Error::InvalidRow)?;
+                let mut entries = storage_row::IndexRows::new();
+                let mut fields = json::postgres::gin::RootFields::default();
+                class.visit(&document, codec.compact_primary(), |entry, witness| {
+                    use json::postgres::gin::Key;
+                    let mut key = Vec::with_capacity(16 + primary.len());
+                    key.push(0);
+                    match entry {
+                        Key::Token(bytes) => append_bytes(&mut key, &bytes),
+                        Key::Hash(hash) => key.extend_from_slice(&super::key(i64::from(hash))),
+                    }
+                    key.extend_from_slice(primary);
+                    let mut posting = codec.posting(key, primary);
+                    if let Some(bytes) = witness {
+                        // Inverted keys always end in the full locator. On
+                        // compact primaries the whole payload is available.
+                        fields.record(bytes);
+                        posting.value = Some(bytes.to_vec());
+                    }
+                    entries.push(posting);
+                }).map_err(|_| Error::InvalidRow)?;
+                for posting in &mut entries {
+                    if let Some(payload) = &mut posting.value {
+                        fields.attach(payload);
+                    }
+                }
+                // One locator per term. Prefer a complete witness and break
+                // ties deterministically when two paths share a fingerprint.
+                entries.sort_unstable_by(|a, b| a.key.cmp(&b.key).then_with(|| b.value.cmp(&a.value)));
+                entries.dedup_by(|a, b| a.key == b.key);
+                return Ok(entries);
+            }
             let Some(bytes) = field.as_bytes().map_err(|_| Error::InvalidRow)? else {
                 return Ok(Default::default());
             };
             let document = std::str::from_utf8(bytes).map_err(|_| Error::InvalidRow)?;
-            if self.encoding == super::IndexEncoding::JsonbOps {
-                return json::postgres::entries(document).map_err(|_| Error::InvalidRow)?
-                    .into_iter().map(|entry| {
-                        let mut key = Vec::with_capacity(entry.len() + primary.len() + 4);
-                        append(&mut key, &ScalarValue::binary(entry.into_bytes().into()))?;
-                        key.extend_from_slice(primary);
-                        Ok(codec.posting(key, primary))
-                    }).collect();
-            }
             let hashes = match self.encoding {
-                super::IndexEncoding::JsonbPath => json::postgres::path_keys(document).map_err(|_| Error::InvalidRow)?,
                 super::IndexEncoding::Trigram => super::trigram::keys(document, self.key_collation(0).ok_or(Error::InvalidRow)?),
                 super::IndexEncoding::IntArray => {
                     let mut keys = std::collections::BTreeSet::new();
@@ -644,7 +674,7 @@ impl CoveringKey {
         if self.included.is_empty() {
             if !image.is_empty() { return Err(Error::InvalidRow); }
         } else {
-            codec.decode_fields(image, Some(&self.included), &mut values)?;
+            codec.decode_fields(storage_row::RowView::Borrowed(image).into(), Some(&self.included), &mut values)?;
         }
         Ok(values)
     }

@@ -1,0 +1,32 @@
+a
+7
+pg_typeof
+q_parent
+to_jsonb
+{"a": 7}
+?column?
+t
+to_jsonb
+{"a": null}
+to_jsonb
+{"a": 5}
+json_query
+(8)
+b
+hello
+b
+hello
+obj
+{"a": 1, "b": "hello", "c": 3}
+n
+t
+obj
+{"b": null}
+b
+a,b
+a
+1
+b
+a
+b
+b

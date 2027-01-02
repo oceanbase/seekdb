@@ -1,0 +1,126 @@
+--disable_query_log
+CREATE TABLE json_history(id int PRIMARY KEY);
+INSERT INTO json_history VALUES (1);
+ALTER TABLE json_history ADD COLUMN doc jsonb DEFAULT '{"a":[1.20,2],"b":null}';
+ALTER TABLE json_history ADD COLUMN p jsonpath DEFAULT '$.a[*]';
+ALTER TABLE json_history ALTER COLUMN doc SET DEFAULT '{"a":[3]}';
+ALTER TABLE json_history ALTER COLUMN p SET DEFAULT '$.a[0]';
+INSERT INTO json_history(id) VALUES (2);
+SELECT id, doc, p, jsonb_path_query_array(doc,p) AS matches FROM json_history ORDER BY id;
+ALTER TABLE json_history ALTER COLUMN p DROP DEFAULT;
+UPDATE json_history SET doc=jsonb_set(doc,'{b}', 'true') WHERE id=1;
+INSERT INTO json_history(id) VALUES (3);
+SELECT id, doc, p, jsonb_path_query_array(doc,p) AS matches FROM json_history ORDER BY id;
+DROP TABLE json_history;
+CREATE TABLE json_rows(id int PRIMARY KEY, unused text, doc jsonb, path jsonpath);
+SELECT count(doc) AS present, sum(jsonb_path_query_first(doc,path)::int) AS n FROM json_rows;
+INSERT INTO json_rows
+SELECT i, repeat('x',32),
+       CASE WHEN i%11=0 THEN NULL ELSE jsonb_build_object('n',i) END,
+       CASE WHEN i%13=0 THEN NULL ELSE '$.n'::jsonpath END
+FROM generate_series(1,128) s(i);
+ALTER TABLE json_rows DROP COLUMN unused;
+ALTER TABLE json_rows ADD COLUMN scale jsonb DEFAULT '{"v":2}';
+ALTER TABLE json_rows ALTER COLUMN scale SET DEFAULT '{"v":3}';
+INSERT INTO json_rows(id,doc,path) VALUES (129,'{"n":1000}','$.n');
+SELECT count(doc) AS present, count(path) AS paths, sum(jsonb_path_query_first(doc,path)::int) AS n,
+       sum((scale->>'v')::int * (doc->>'n')::int) AS weighted FROM json_rows;
+BEGIN;
+SAVEPOINT s;
+UPDATE json_rows SET path='$.x', doc='{"x":5}' WHERE id BETWEEN 63 AND 66;
+DELETE FROM json_rows WHERE id=129;
+SELECT count(doc) AS present, count(path) AS paths, sum(jsonb_path_query_first(doc,path)::int) AS n,
+       sum((scale->>'v')::int * (doc->>'n')::int) AS weighted FROM json_rows;
+ROLLBACK TO s;
+SELECT count(doc) AS present, count(path) AS paths, sum(jsonb_path_query_first(doc,path)::int) AS n,
+       sum((scale->>'v')::int * (doc->>'n')::int) AS weighted FROM json_rows;
+COMMIT;
+DROP TABLE json_rows;
+CREATE SEQUENCE js_ord;
+CREATE TABLE js_batch(id int PRIMARY KEY, n int DEFAULT nextval('js_ord'),
+    doc jsonb, spare jsonb DEFAULT '{"unused":1}', path jsonpath DEFAULT '$.n');
+INSERT INTO js_batch(id,doc)
+SELECT i,CASE WHEN i%8=0 THEN NULL ELSE jsonb_build_object('n',i) END
+FROM generate_series(1,131) s(i);
+SELECT count(*) AS total, count(doc) AS present, sum(n) AS ord,
+       sum(jsonb_path_query_first(doc,path)::int) AS extracted,
+       count(*) FILTER(WHERE n <> id OR spare <> '{"unused":1}') AS wrong FROM js_batch;
+BEGIN;
+SAVEPOINT before_bad;
+--error 23505
+INSERT INTO js_batch(id,doc)
+SELECT CASE WHEN i=65 THEN 1 ELSE 200+i END, jsonb_build_array(i)
+FROM generate_series(1,98) s(i);
+ROLLBACK TO before_bad;
+SELECT count(*) AS total, max(id) AS last_id FROM js_batch;
+COMMIT;
+DROP TABLE js_batch;
+DROP SEQUENCE js_ord;
+-- Interleave different stored paths, missing keys and nulls. Casts from
+-- JSONB round fractional numbers, while casts from text reject them.
+CREATE TABLE json_numbers(id int, doc jsonb, p jsonpath);
+INSERT INTO json_numbers VALUES (1,'{"n":9,"m":3}','$.m'),(2,'{"n":-4}','$.n'),
+ (3,'{}','$.n'),(4,'{"n":null}','$.n'),(5,NULL,'$.n'),(6,'{"n":7}',NULL);
+SELECT sum((doc->>'n')::int) AS field_sum FROM json_numbers;
+SELECT sum(jsonb_path_query_first(doc,p)::int) AS path_sum FROM json_numbers;
+SELECT sum(jsonb_path_query_first(doc,'$.n')::int) AS constant_sum FROM json_numbers;
+INSERT INTO json_numbers VALUES (7,'{"n":-1.5}','$.n');
+SELECT sum(jsonb_path_query_first(doc,p)::smallint) AS rounded_sum FROM json_numbers;
+--error 22P02
+SELECT sum((doc->>'n')::int) FROM json_numbers;
+INSERT INTO json_numbers VALUES (8,'{"n":32768}','$.n');
+--error 22003
+SELECT sum(jsonb_path_query_first(doc,p)::smallint) FROM json_numbers;
+SELECT sum(jsonb_path_query_first(doc,p)::bigint) AS wide_sum FROM json_numbers;
+DROP TABLE json_numbers;
+BEGIN;
+CREATE TABLE json_chains(doc jsonb,p jsonpath);
+INSERT INTO json_chains VALUES
+ ('{"a":[{"n":8},{"n":-3}]}','$.a[0]'),
+ ('{"a":[{"n":6}]}','$.a[last]'),
+ ('{"a":[{"n":9}]}','$.a[*]'),
+ ('{"a":[]}','$.a[0]'),
+ ('{"a":{"n":13}}','$.a[0]'),
+ ('{"a":[{"n":null}]}','$.a[0]'),
+ ('{}','$.a[0]'),(NULL,'$.a[0]');
+SELECT sum((doc->'a'->0->>'n')::int) AS first_sum FROM json_chains;
+SELECT sum((doc->'a'-> -1->'n')::int) AS last_sum FROM json_chains;
+SELECT sum((jsonb_path_query_first(doc,p)->>'n')::int) AS path_sum FROM json_chains;
+SELECT sum(jsonb_path_query_first(jsonb_path_query_first(doc,p),'$.n')::int) AS nested_sum FROM json_chains;
+SELECT sum(jsonb_path_query_first(doc,'$.a[0].n')::int) AS indexed_sum FROM json_chains;
+SELECT jsonb_path_query_array('[1,2,3]','$[0,2,0]') AS multiple,
+       jsonb_path_query_array('[1,2,3]','$[0 to 1]') AS ranged,
+       jsonb_path_query_array('[1,2,3]','$[-1]') AS negative;
+DROP TABLE json_chains;
+COMMIT;
+-- Project a path before its document across an old row layout and savepoint recovery.
+CREATE TABLE json_slots(id int PRIMARY KEY, removed int, p jsonpath);
+INSERT INTO json_slots SELECT i,i,CASE WHEN i%13=0 THEN NULL ELSE '$.n'::jsonpath END
+FROM generate_series(1,140) s(i);
+ALTER TABLE json_slots DROP COLUMN removed;
+ALTER TABLE json_slots ADD COLUMN doc jsonb DEFAULT '{"n":4,"m":2}';
+SELECT sum(jsonb_path_query_first(doc,p)::int) AS original FROM json_slots;
+BEGIN;
+UPDATE json_slots SET p='$.m' WHERE id%3=0;
+UPDATE json_slots SET doc=NULL WHERE id%5=0;
+UPDATE json_slots SET doc='{"n":2.6,"m":5}' WHERE id=12;
+SELECT sum(jsonb_path_query_first(doc,p)::int) AS changed FROM json_slots;
+SAVEPOINT old_paths;
+UPDATE json_slots SET p='strict $.bad' WHERE id=73;
+--error 2203A
+SELECT sum(jsonb_path_query_first(doc,p,'{}',false)::int) AS failed FROM json_slots;
+ROLLBACK TO old_paths;
+SELECT sum(jsonb_path_query_first(doc,p)::int) AS recovered FROM json_slots;
+COMMIT;
+SELECT sum(jsonb_path_query_first(doc,p)::int) AS after_commit FROM json_slots;
+DROP TABLE json_slots;
+CREATE TABLE json_chain (id int PRIMARY KEY, p jsonpath, doc jsonb, q jsonpath);
+INSERT INTO json_chain
+SELECT i, '$.k', jsonb_build_object('k',jsonb_build_object('k',i,'n',-i)), '$.n'
+FROM generate_series(1,129) s(i);
+SELECT sum(jsonb_path_query_first(jsonb_path_query_first(doc,p),p)::int) AS repeated_path FROM json_chain;
+SELECT sum(jsonb_path_query_first(jsonb_path_query_first(doc,p),q)::int) AS separate_paths FROM json_chain;
+SELECT sum(jsonb_path_query_first(jsonb_path_query_first(doc,'$.k'),q)::int) AS outer_path FROM json_chain;
+UPDATE json_chain SET p = NULL WHERE id <= 128;
+SELECT sum(jsonb_path_query_first(jsonb_path_query_first(doc,p),p)::int) AS after_nulls FROM json_chain;
+DROP TABLE json_chain;

@@ -1,0 +1,31 @@
+id
+1
+2
+QUERY PLAN
+Sort
+  Sort Key: id
+  ->  Index Only Scan using job_doc on jobs
+        Index Cond: (doc = '{"a": 1.00}'::jsonb)
+        Filter: (doc = '{"a": 1.00}'::jsonb)
+QUERY PLAN
+Sort
+  Sort Key: id
+  ->  Index Scan using job_field on jobs
+        Index Cond: ((doc -> 'a'::text) = '1'::jsonb)
+id
+1
+2
+id
+1
+2
+id
+1
+2
+id
+3
+id
+4
+id
+id
+1
+2

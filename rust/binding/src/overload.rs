@@ -1617,6 +1617,20 @@ fn bind_window_alias(
     Ok(BoundCall::Window(kernel,bound,Some(def.oid)))
 }
 
+fn named_builtin(name: &str) -> Option<Oid> {
+    use sql_types::postgres::{builtins::procedure, routines};
+    match name {
+        "random_normal" => Some(procedure::RANDOM_NORMAL),
+        "random" => Some(procedure::RANDOM_INT4_INT4),
+        "jsonb_set" => Some(procedure::JSONB_SET),
+        "jsonb_set_lax" => Some(procedure::JSONB_SET_LAX),
+        "jsonb_insert" => Some(procedure::JSONB_INSERT),
+        _ => routines::JSONB_PATH_FUNCTIONS.iter().copied().find(|&oid| {
+            procedure::signature(oid).is_some_and(|sig| sig.name() == name)
+        }),
+    }
+}
+
 pub(super) fn bind_function(
     catalog: &dyn Builtins,
     syntax: &crate::function::CallInput<'_>,
@@ -1625,30 +1639,11 @@ pub(super) fn bind_function(
     let name = syntax.name;
     let values = if matches!(syntax.schema, None | Some("pg_catalog")) && name == "make_interval" {
         interval_arguments(values, syntax.source)?
-    } else if matches!(syntax.schema, None | Some("pg_catalog"))
-        && matches!(
-            name,
-            "jsonb_path_query_array"
-                | "jsonb_set"
-                | "jsonb_set_lax"
-                | "jsonb_insert"
-                | "random_normal"
-                | "random"
-        )
-        && syntax
-            .source
-            .iter()
-            .any(|node| node.named_argument().is_some())
+    } else if let Some(oid) = (matches!(syntax.schema, None | Some("pg_catalog"))
+        && syntax.source.iter().any(|node| node.named_argument().is_some()))
+        .then(|| named_builtin(name)).flatten()
     {
-        use sql_types::postgres::{builtins::procedure, routines};
-        let oid = match name {
-            "random_normal" => procedure::RANDOM_NORMAL,
-            "random" => procedure::RANDOM_INT4_INT4,
-            "jsonb_path_query_array" => procedure::JSONB_PATH_QUERY_ARRAY,
-            "jsonb_set_lax" => procedure::JSONB_SET_LAX,
-            "jsonb_insert" => procedure::JSONB_INSERT,
-            _ => procedure::JSONB_SET,
-        };
+        use sql_types::postgres::routines;
         let names = routines::argument_names(oid).ok_or_else(sql_error::unsupported)?;
         let defaults = routines::trailing_defaults(oid);
         let required = names.len() - defaults.len();
@@ -2092,6 +2087,12 @@ fn apply_signature(
     let mut arguments: Vec<_> = values.into_iter().enumerate()
         .map(|(i, value)| {
             let target = &proc.argument_type(i);
+            if *target == Oid::JSONPATH {
+                let path = source.iter().filter_map(parser::Node::named_argument)
+                    .find_map(|(name, node)| (name == b"path").then_some(node))
+                    .or_else(|| source.get(i));
+                validate_literal(&value, *target, -1, path.map(|n| n.span().start), None)?;
+            }
             if *target == Oid::ANYCOMPATIBLE && proc.result == Oid::ANYCOMPATIBLE {
                 Ok(value)
             } else if *target == Oid::ANYCOMPATIBLE {
