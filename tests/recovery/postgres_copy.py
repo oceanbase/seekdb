@@ -110,6 +110,28 @@ def check_binary(db):
     assert read(db, "COPY BINARY binary_rows TO STDOUT", 1) == payload
     assert read(db, "COPY (SELECT k,v,b FROM binary_rows) TO STDOUT (FORMAT binary)", 1) == payload
 
+    # UUID fields are 16 network-order octets, independent of client_encoding.
+    db.execute("CREATE TEMP TABLE binary_uuids (k int, v uuid)")
+    db.execute("INSERT INTO binary_uuids VALUES (0, '00000000-0000-0000-0000-000000000000')")
+    load = "COPY binary_uuids FROM STDIN (FORMAT binary)"
+    output = "COPY (SELECT k, v FROM binary_uuids ORDER BY k) TO STDOUT (FORMAT binary)"
+    original = read(db, output, 1)
+    value = bytes.fromhex("00112233445566778899aabbccddeeff")
+    first = struct.pack("!hiii16s", 2, 4, 1, 16, value)
+    for size in (0, 1, 15, 17, 36):
+        bad = struct.pack("!hiii", 2, 4, 2, size) + bytes(size)
+        rejected(db, load, header + first + bad + b"\xff\xff", "22P03")
+        assert read(db, output, 1) == original
+    null = struct.pack("!hiii", 2, 4, 2, -1)
+    db.execute("SET client_encoding='LATIN1'")
+    assert send(db, load, header, first[:-3], first[-3:] + null + b"\xff\xff") == 2
+    assert read(db, output, 3) == original[:-2] + first + null + b"\xff\xff"
+    db.execute("RESET client_encoding")
+    assert db.execute("SELECT v::text FROM binary_uuids WHERE k = 1").fetchone() == (
+        "00112233-4455-6677-8899-aabbccddeeff",
+    )
+    assert read(db, "COPY (SELECT v FROM binary_uuids WHERE k = 2) TO STDOUT", 1) == b"\\N\n"
+
     # Binary text follows client_encoding, even with an explicit COPY encoding.
     db.execute("CREATE TEMP TABLE encoded_rows(v text, b bytea, n text)")
     db.execute("SET client_encoding='LATIN1'")
