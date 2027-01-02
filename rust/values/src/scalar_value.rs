@@ -218,6 +218,16 @@ impl ScalarValue {
             .ok_or(Error::TypeMismatch)
     }
 
+    /// PostgreSQL text with no typmod. The caller already has valid UTF-8.
+    #[inline]
+    pub fn from_pg_text(text: &str) -> Result<Self, Error> {
+        if text.len() <= INLINE_BYTE_CAPACITY {
+            Ok(Self::copy_bytes(text.as_bytes()))
+        } else {
+            Self::from_bytes(&Oid::TEXT.sql_type(), text.as_bytes())
+        }
+    }
+
     pub fn from_bytes(declaration: &SqlType, bytes: &[u8]) -> Result<Self, Error> {
         Self::validate_bytes(declaration, bytes)?;
         Ok(Self::copy_bytes(bytes))

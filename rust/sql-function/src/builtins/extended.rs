@@ -239,7 +239,7 @@ fn jsonb_result(
     if as_text {
         let value = node.extract_text().map_err(|_| Error::InvalidText)?;
         return match value {
-            Some(raw) => Ok(ScalarValue::from_bytes(&Oid::TEXT.sql_type(), raw.as_bytes())?),
+            Some(raw) => Ok(ScalarValue::from_pg_text(&raw)?),
             None => Ok(ScalarValue::NULL),
         };
     }

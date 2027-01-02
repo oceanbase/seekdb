@@ -358,7 +358,21 @@ fn output(raw: &str) -> Result<ScalarValue> {
     Ok(ScalarValue::from_jsonb_text(raw)?)
 }
 
+fn first_node(node: Document<'_>, held: &mut Reservation<'_>) -> Result<ScalarValue> {
+    if let Some(raw) = node.scalar().map_err(invalid)? {
+        held.add(raw.len())?;
+        return output(raw);
+    }
+    // A subsequent field access or path can consume the binary subtree
+    // directly. Check both the image and its eventual display size.
+    held.add(node.encoded_len().max(node.text_len().map_err(invalid)?))?;
+    Ok(ScalarValue::from_json_storage(Oid::JSONB, node.to_bytes())?)
+}
+
 fn first_output(value: &Item<'_>, held: &mut Reservation<'_>) -> Result<ScalarValue> {
+    if let Content::Container(node) = &value.value {
+        return first_node(*node, held);
+    }
     let raw = value.text()?;
     held.add(raw.len())?;
     output(&raw)
@@ -427,7 +441,7 @@ fn execute(
             Some(Projection::Single(node)) => Some(if exists {
                 ScalarValue::boolean(true)
             } else {
-                first_output(&Item::from_node(node)?, &mut exec.reserve(0)?)?
+                first_node(node, &mut exec.reserve(0)?)?
             }),
             Some(Projection::Elements(array)) => Some(if exists {
                 ScalarValue::boolean(array.count() != 0)
@@ -435,7 +449,7 @@ fn execute(
                 ScalarValue::NULL
             } else {
                 let first = array.child(0).map_err(invalid)?;
-                first_output(&Item::from_node(first)?, &mut exec.reserve(0)?)?
+                first_node(first, &mut exec.reserve(0)?)?
             }),
             None => None,
         };
