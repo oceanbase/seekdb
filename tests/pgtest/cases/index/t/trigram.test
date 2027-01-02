@@ -60,6 +60,11 @@ SELECT similarity(repeat('a',64),repeat('a',65)) AS short_long,
        similarity(repeat('a',65),repeat('a',64)) AS long_short,
        similarity(repeat('a',65),repeat('b',65)) AS disjoint,
        similarity(repeat('9',65),repeat('9',4096)) AS high_key;
+-- Repetition produces 16 and 17 distinct keys despite similar input sizes.
+SELECT similarity(repeat('abcdefghijklm',7),repeat('abcdefghijklmn',7)) AS sparse_dense,
+       similarity(repeat('abcdefghijklmn',7),repeat('abcdefghijklm',7)) AS dense_sparse,
+       similarity(repeat('ocean',100),'ocean') AS repeated_overlap,
+       similarity(repeat('-',100),repeat('-',100)) AS no_words;
 SELECT k, similarity(v,'aaaaaaaa') AS fixed_right,
        similarity('bbbbbbbb',v) AS fixed_left,
        similarity(v,w) AS varying

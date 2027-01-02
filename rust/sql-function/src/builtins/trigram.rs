@@ -118,12 +118,16 @@ impl Trigrams {
     fn intersection(&self, other: &Self) -> usize {
         match (self, other) {
             (Self::Sorted(left), Self::Sorted(right)) => {
-                let mut remaining = right.iter().peekable();
                 let mut common = 0;
-                for key in left {
-                    while remaining.next_if(|&candidate| candidate < key).is_some() {}
-                    common +=
-                        usize::from(remaining.next_if(|&candidate| candidate == key).is_some());
+                let (mut a, mut b) = (left.as_slice(), right.as_slice());
+                while let ([x, xs @ ..], [y, ys @ ..]) = (a, b) {
+                    if x <= y {
+                        a = xs;
+                    }
+                    if y <= x {
+                        b = ys;
+                    }
+                    common += usize::from(x == y);
                 }
                 common
             }
@@ -149,14 +153,42 @@ fn word_trigrams(call: &FunctionCall<'_>, text: &str) -> Result<Trigrams, Functi
         keys.dedup();
         Ok(Trigrams::Sorted(keys))
     } else {
-        let mut words = vec![0u64; usize::from(ALPHABET).pow(3).div_ceil(64)];
+        // Repetitive documents can have very few distinct keys. Zero is
+        // padding only: every emitted trigram contains a letter or digit.
+        let mut sparse = [0u16; 64];
+        let mut words = Vec::new();
         let mut count = 0;
         visit_trigrams(call, text, |key| {
+            if words.is_empty() {
+                // Keep at least three quarters empty for short probe chains.
+                let mut slot = usize::from(key ^ (key >> 8)) % sparse.len();
+                while sparse[slot] != 0 {
+                    if sparse[slot] == key {
+                        return;
+                    }
+                    slot = (slot + 1) % sparse.len();
+                }
+                if count < sparse.len() / 4 {
+                    sparse[slot] = key;
+                    count += 1;
+                    return;
+                }
+                words.resize(usize::from(ALPHABET).pow(3).div_ceil(64), 0u64);
+                for old in sparse.iter().copied().filter(|&old| old != 0) {
+                    words[usize::from(old) / 64] |= 1 << (old % 64);
+                }
+            }
             let word = &mut words[usize::from(key) / 64];
             let mask = 1 << (key % 64);
             count += usize::from(*word & mask == 0);
             *word |= mask;
         })?;
+        if words.is_empty() {
+            let mut keys = Vec::with_capacity(count);
+            keys.extend(sparse.into_iter().filter(|&key| key != 0));
+            keys.sort_unstable();
+            return Ok(Trigrams::Sorted(keys));
+        }
         Ok(Trigrams::Bitmap { words, count })
     }
 }

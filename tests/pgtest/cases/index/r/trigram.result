@@ -22,6 +22,8 @@ prepared_score
 0
 short_long	long_short	disjoint	high_key
 1	1	0	1
+sparse_dense	dense_sparse	repeated_overlap	no_words
+0.65	0.65	0.75	0
 k	fixed_right	fixed_left	varying
 1	1	0	1
 2	0	1	0
