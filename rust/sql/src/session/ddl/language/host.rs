@@ -42,21 +42,11 @@ impl Diagnostics for Invocation<'_, '_> {
     }
 
     fn location(&self, line: usize, statement: &'static str) {
-        if let Some(current) = self.session.routine_stack.borrow_mut().last_mut() {
-            current.line = line;
-            current.label = statement;
-        }
+        self.session.routine_stack.location(line, statement);
     }
 
     fn context(&self) -> String {
-        self.session
-            .routine_stack
-            .borrow()
-            .iter()
-            .rev()
-            .map(|p| p.language.context(&p.signature, p.line, p.label))
-            .collect::<Vec<_>>()
-            .join("\n")
+        self.session.routine_stack.context()
     }
 }
 
@@ -78,8 +68,13 @@ impl Host for Invocation<'_, '_> {
     fn types(&self) -> &dyn Types {
         self
     }
+    fn begin_statement(&self, site: &sql_spi::StatementLocation) -> error::Result<()> {
+        self.check()?;
+        self.session.routine_stack.mark(site);
+        Ok(())
+    }
     fn check(&self) -> error::Result<()> {
-        Ok(self.run.control.check()?)
+        Ok(self.run.control.check_with_poll(Some(self.interrupt_poll))?)
     }
     fn setting(&self, name: &str) -> Option<sql_spi::Setting> {
         setting(self.environment().settings(), name)
@@ -105,6 +100,7 @@ impl Host for Invocation<'_, '_> {
         let checks = RefCell::default();
         let calls = functions::Calls::new(self.session, &access).with_checks(&checks);
         for check in access.resolver()?.domain_input_checks(domain)? {
+            self.invalidate_expressions();
             check.verify_with_calls("", std::slice::from_ref(value), None, &|f, args| {
                 calls.invoke(f, args)
             })?;
@@ -121,31 +117,12 @@ impl Host for Invocation<'_, '_> {
         target: Oid,
         value: &ScalarValue,
     ) -> error::Result<Option<ScalarValue>> {
-        let env = self.environment();
-        let access = env.access()?;
-        let resolver = access.resolver()?;
-        let catalog = binding::state::Binder::simple(resolver);
-        if !binding::can_assign(&catalog, source, target)? {
-            return Ok(None);
-        }
-        let result =
-            spi::assignment(self.session, &access, source, target, value).map_err(|error| {
-                let function = resolver
-                    .cast(source, target)
-                    .ok()
-                    .flatten()
-                    .and_then(|cast| cast.sql_function());
-                let Some(name) = function.and_then(|oid| resolver.function_label(oid).ok()) else {
-                    return error;
-                };
-                spi::annotate(error, |report| {
-                    spi::add_context(report, format!(r#"SQL function "{name}" statement 1"#));
-                })
-            })?;
-        Ok(Some(result))
+        self.assign_value(source, target, value)
     }
 
     fn end_transaction(&self, commit: bool, chain: bool) -> error::Result<()> {
+        self.invalidate_expressions();
+        self.saved_reads.borrow_mut().clear();
         self.finish_transaction(commit, chain)
     }
 
@@ -155,6 +132,7 @@ impl Host for Invocation<'_, '_> {
         let tx = env.transaction();
         let saved = self.run.settings.borrow().clone();
         let mark = self.session.portals.mark();
+        self.invalidate_expressions();
         // Drop all RefCell borrows before entering the language recursively.
         let constraints = &self.session.activity.constraints;
         let deferred = self.pending.borrow().as_deref()
@@ -165,6 +143,7 @@ impl Host for Invocation<'_, '_> {
             .then(|| self.records.borrow().checkpoint());
         let prior = self.transactions.map(|state| state.atomic.replace(true));
         let result = engine.with_savepoint(tx, body);
+        self.invalidate_expressions();
         if let (Some(state), Some(prior)) = (self.transactions, prior) {
             state.atomic.set(prior);
         }

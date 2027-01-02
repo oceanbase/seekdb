@@ -1,0 +1,73 @@
+--disable_query_log
+create table expr_data (k int primary key, a int, b int);
+insert into expr_data values (1,3,5),(2,7,null),(3,-2,4);
+create schema expr_alt;
+create table expr_alt.expr_data (k int primary key, a int, b int);
+insert into expr_alt.expr_data values (1,3,8);
+create role expr_reader;
+grant select on expr_data to expr_reader;
+set plan_cache_mode = force_generic_plan;
+prepare expr_scan(int) as select a+b as total from expr_data where a>$1 order by k;
+execute expr_scan(0);
+execute expr_scan(3);
+execute expr_scan(null);
+update expr_data set b=7 where k=1;
+execute expr_scan(0);
+select generic_plans, custom_plans from pg_prepared_statements where name='expr_scan';
+begin;
+savepoint before_change;
+update expr_data set b=17 where k=1;
+execute expr_scan(0);
+rollback to before_change;
+execute expr_scan(0);
+commit;
+set search_path = expr_alt, public;
+execute expr_scan(0);
+reset search_path;
+set role expr_reader;
+execute expr_scan(0);
+reset role;
+revoke select on expr_data from expr_reader;
+set role expr_reader;
+--error 42501
+execute expr_scan(0);
+reset role;
+grant select(k,a,b) on expr_data to expr_reader;
+set role expr_reader;
+execute expr_scan(0);
+execute expr_scan(3);
+reset role;
+revoke select(b) on expr_data from expr_reader;
+set role expr_reader;
+--error 42501
+execute expr_scan(0);
+reset role;
+drop table expr_data;
+create table expr_data (k int primary key, a int, b int);
+insert into expr_data values (1,6,7);
+execute expr_scan(0);
+create temp table expr_data (k int primary key, a int, b int);
+insert into expr_data values (1,6,8);
+execute expr_scan(0);
+drop table expr_data;
+execute expr_scan(0);
+drop table expr_data;
+create table expr_data (k int primary key, a bigint, b bigint);
+--error 0A000
+execute expr_scan(0);
+deallocate expr_scan;
+-- Reuse both the constructor and the index with current inputs. A failed
+-- element must not leave a partial array for the next execution.
+prepare expr_array(int,int,int) as select (array[$1, 10/$3])[$2] as item;
+execute expr_array(11,1,2);
+execute expr_array(20,2,5);
+execute expr_array(20,null,5);
+--error 22012
+execute expr_array(20,1,0);
+execute expr_array(23,1,3);
+deallocate expr_array;
+reset plan_cache_mode;
+drop table expr_data;
+drop table expr_alt.expr_data;
+drop schema expr_alt;
+drop role expr_reader;

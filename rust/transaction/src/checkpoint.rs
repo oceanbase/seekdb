@@ -30,7 +30,7 @@ use wal::{BaseInfo, MAX_LOG_BODY_SIZE};
 use crate::{
     log::{row_data_len, Decoder},
     mvcc::{TabletExport, FrozenRow, FrozenTabletRow, TabletRowsExport},
-    txn::{OBJECT_LOCK_SIZE, Outcome, State, TxEntry},
+    txn::{OBJECT_LOCK_SIZE, Outcome, Publication, TxEntry},
     Error, HeldObjectLock, ObjectLock, Result, RowData, SnapshotId, TabletId, TxId, WriteReservationId,
 };
 
@@ -300,7 +300,7 @@ struct FrozenTransaction {
     undo: Vec<(u64, u64)>,
 }
 
-impl State {
+impl Publication {
     /// Select tablet proofs and the WAL interval still needed alongside them.
     fn checkpoint_redo(
         &self,
@@ -309,21 +309,21 @@ impl State {
         dependencies: &mut BTreeMap<TabletId, TabletPublication>,
         cut: Option<&TransactionCut>,
     ) -> Result<Option<RedoRange>> {
-        let held_floor = self.checkpoint_read_floor;
+        let held_floor = self.checkpoints.read_floor;
         let mut redo_range: Option<RedoRange> = None;
         // A root selected earlier may still be pinned by a reader that
         // predates eviction. Keep its proof even after clearing dirty state.
         for prior in changed_tablets(self.selected_tablets(), cut, RecordSection::PhysicalDependency).into_values() {
             let tablet = prior.tablet;
-            if self.retired_tablets.get(&tablet).is_some_and(|&version| held_floor >= version) {
+            if self.tablets.retired_tablets.get(&tablet).is_some_and(|&version| held_floor >= version) {
                 continue;
             }
             if !dependencies.get(&tablet).is_some_and(|root| root.covers(prior)) {
                 dependencies.insert(tablet, prior);
             }
         }
-        for (tablet, outstanding) in self.redo.iter() {
-            if self.retired_tablets.get(&tablet).is_some_and(|&version| held_floor >= version) {
+        for (tablet, outstanding) in self.tablets.redo.iter() {
+            if self.tablets.retired_tablets.get(&tablet).is_some_and(|&version| held_floor >= version) {
                 continue;
             }
             let root = installed.get(&tablet).copied();
@@ -360,19 +360,19 @@ fn changed_tablets<V: Copy>(
 }
 
 impl FrozenCheckpoint {
-    pub(crate) fn capture(owner: Arc<()>, generation: u64, position: BaseInfo, state: &State, include_rows: bool, transactions_cut: Option<TransactionCut>, installed: &BTreeMap<TabletId, TabletPublication>) -> Result<Self> {
-        let held_floor = state.checkpoint_read_floor;
+    pub(crate) fn capture(owner: Arc<()>, generation: u64, position: BaseInfo, state: &Publication, include_rows: bool, transactions_cut: Option<TransactionCut>, installed: &BTreeMap<TabletId, TabletPublication>) -> Result<Self> {
+        let held_floor = state.checkpoints.read_floor;
         let delta = transactions_cut.as_ref().filter(|cut| cut.is_delta());
-        let mut dependencies = changed_tablets(&state.physical_dependencies, delta, RecordSection::PhysicalDependency);
-        let mut discarded = changed_tablets(&state.discarded_versions, delta, RecordSection::DiscardedVersion);
+        let mut dependencies = changed_tablets(&state.tablets.physical_dependencies, delta, RecordSection::PhysicalDependency);
+        let mut discarded = changed_tablets(&state.tablets.discarded_versions, delta, RecordSection::DiscardedVersion);
         let mut live = match delta {
-            None => state.live_tablets.clone(),
+            None => state.tablets.live_tablets.clone(),
             Some(cut) => cut.ids(RecordSection::LiveTablet)
-                .flat_map(|page| state.live_tablets.range(page_range(page))).copied().collect(),
+                .flat_map(|page| state.tablets.live_tablets.range(page_range(page))).copied().collect(),
         };
-        let prior = state.pages.merge(delta, &mut dependencies, &mut discarded, &mut live)?;
-        live.retain(|id| !state.retired_tablets.contains_key(id));
-        let retained = |id: &TabletId| state.retired_tablets.get(id).is_none_or(|&version| held_floor < version);
+        let prior = state.tablets.pages.merge(delta, &mut dependencies, &mut discarded, &mut live)?;
+        live.retain(|id| !state.tablets.retired_tablets.contains_key(id));
+        let retained = |id: &TabletId| state.tablets.retired_tablets.get(id).is_none_or(|&version| held_floor < version);
         dependencies.retain(|id,_| retained(id));
         discarded.retain(|id,_| retained(id));
         let mut redo_range: Option<RedoRange> = None;
@@ -380,7 +380,7 @@ impl FrozenCheckpoint {
             redo_range = state.checkpoint_redo(position, installed, &mut dependencies, delta)?;
             Vec::new()
         } else {
-            state.rows.checkpoint_rows(&state.transactions, &state.retired_tablets, held_floor, include_rows,
+            state.tablets.rows.checkpoint_rows(&state.transactions, &state.tablets.retired_tablets, held_floor, include_rows,
                 |tablet, tx, sequence| {
                     let Some(&root) = installed.get(&tablet) else { return false };
                     if root.tablet != tablet || root.replay_lsn == 0 || root.replay_lsn > position.curr_lsn
@@ -391,7 +391,7 @@ impl FrozenCheckpoint {
                         Outcome::Committed { version } if root.from_exclusive < version && version <= root.through => Some(version),
                         _ => None,
                     };
-                    if committed.is_none() && !state.published_write(tablet, tx.id(), sequence)
+                    if committed.is_none() && !state.tablets.published_write(tablet, tx.id(), sequence)
                         .is_some_and(|required| root.covers(required)) { return false; }
                     dependencies.insert(tablet, root);
                     if let Some(version) = committed {
@@ -404,8 +404,8 @@ impl FrozenCheckpoint {
         let state = FrozenState {
             redo_range,
             latest_version: state.latest_version,
-            catalog_version: state.catalog_version,
-            reserved_until: state.reserved_until,
+            catalog_version: state.catalog.version,
+            reserved_until: state.transactions.reserved_until,
             transactions: {
                 let entries: Box<dyn Iterator<Item = (TxId, &crate::txn::TxEntry)> + '_> =
                     if let Some(cut) = delta {
@@ -430,18 +430,18 @@ impl FrozenCheckpoint {
             rows,
             discarded_versions: discarded,
             physical_dependencies: dependencies,
-            retired_tablets: changed_tablets(&state.retired_tablets, delta, RecordSection::RetiredTablet),
+            retired_tablets: changed_tablets(&state.tablets.retired_tablets, delta, RecordSection::RetiredTablet),
             live_tablets: live.into_iter().collect(),
-            write_schema_versions: changed_tablets(&state.write_schema_versions, delta, RecordSection::WriteSchema),
+            write_schema_versions: changed_tablets(&state.tablets.write_schema_versions, delta, RecordSection::WriteSchema),
             held_snapshots: if delta.is_none_or(|cut| cut.includes(RecordSection::Snapshot)) {
-                state.held_snapshots.clone()
+                state.snapshots.held_snapshots.clone()
             } else { BTreeMap::new() },
-            held_write_reservations: changed_tablets(&state.held_write_reservations, delta, RecordSection::WriteReservation),
+            held_write_reservations: changed_tablets(&state.locks.held_write_reservations, delta, RecordSection::WriteReservation),
             held_object_locks: if delta.is_none_or(|cut| cut.includes(RecordSection::ObjectLock)) {
-                state.held_object_locks.values().copied().collect()
+                state.locks.held_object_locks.values().copied().collect()
             } else { Vec::new() },
-            retained_history_floor: state.retained_history_floor,
-            checkpoint_read_floor: (held_floor < state.durable_read_floor()).then_some(held_floor),
+            retained_history_floor: state.snapshots.retained_history_floor,
+            checkpoint_read_floor: (held_floor < state.snapshots.durable_read_floor(state.latest_version)).then_some(held_floor),
         };
         Ok(Self { owner, generation, read_floor: held_floor, position, state, transactions_cut, prior })
     }
@@ -614,7 +614,7 @@ impl Checkpoint {
         }
     }
 
-    pub(crate) fn decode(image: &[u8]) -> Result<(BaseInfo, State, Option<RedoRange>)> {
+    pub(crate) fn decode(image: &[u8]) -> Result<(BaseInfo, Publication, Option<RedoRange>)> {
         Self::decode_inner(image).map_err(|_| Error::InvalidCheckpoint)
     }
 
@@ -643,11 +643,11 @@ impl Checkpoint {
         Ok((position, reader, format))
     }
 
-    fn decode_inner(image: &[u8]) -> Result<(BaseInfo, State, Option<RedoRange>)> {
+    fn decode_inner(image: &[u8]) -> Result<(BaseInfo, Publication, Option<RedoRange>)> {
         let (position, mut reader, format) = Self::reader(image)?;
-        let mut state = State::default();
+        let mut state = Publication::default();
         state.latest_version = reader.u64()?;
-        state.reserved_until = reader.u64()?;
+        state.transactions.reserved_until = reader.u64()?;
         if state.latest_version > position.prev_scn {
             return Err(Error::InvalidCheckpoint);
         }
@@ -655,7 +655,7 @@ impl Checkpoint {
         let mut last_id = 0;
         for _ in 0..RecordSection::Transaction.read_count(&mut reader, format)? {
             let id = reader.u64()?;
-            if id <= last_id || id > state.reserved_until {
+            if id <= last_id || id > state.transactions.reserved_until {
                 return Err(Error::InvalidCheckpoint);
             }
             last_id = id;
@@ -701,8 +701,8 @@ impl Checkpoint {
             state.transactions[&tx].visibility.resident_rows.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             // An inline image may already have recycled this redo. Require
             // physical coverage before converting it to native records.
-            state.redo.record(tablet, 0, position.prev_scn, position.prev_scn);
-            state.rows.install_version(tablet, sequence, key, data, was_present, &state.transactions[&tx].visibility);
+            state.tablets.redo.record(tablet, 0, position.prev_scn, position.prev_scn);
+            state.tablets.rows.install_version(tablet, sequence, key, data, was_present, &state.transactions[&tx].visibility);
         }
         for _ in 0..RecordSection::DiscardedVersion.read_count(&mut reader, format)? {
             let tablet = TabletId(reader.u64()?);
@@ -710,57 +710,57 @@ impl Checkpoint {
             if through == 0
                 || through > state.latest_version
                 || (through == state.latest_version && format < Format::PhysicalDependencies)
-                || state.discarded_versions.last_key_value().is_some_and(|(&last, _)| tablet <= last)
+                || state.tablets.discarded_versions.last_key_value().is_some_and(|(&last, _)| tablet <= last)
             {
                 return Err(Error::InvalidCheckpoint);
             }
-            state.discarded_versions.insert(tablet, through);
+            state.tablets.discarded_versions.insert(tablet, through);
         }
         for _ in 0..RecordSection::RetiredTablet.read_count(&mut reader, format)? {
             let tablet = TabletId(reader.u64()?);
             let version = reader.u64()?;
             if tablet.0 == 0 || version == 0 || version > state.latest_version
-                || state.retired_tablets.last_key_value().is_some_and(|(&last, _)| tablet <= last)
+                || state.tablets.retired_tablets.last_key_value().is_some_and(|(&last, _)| tablet <= last)
             {
                 return Err(Error::InvalidCheckpoint);
             }
-            state.retired_tablets.insert(tablet, version);
+            state.tablets.retired_tablets.insert(tablet, version);
         }
         if format >= Format::CatalogVersion {
-            state.catalog_version = reader.u64()?;
-            if format == Format::CatalogVersion && state.catalog_version == 0 {
+            state.catalog.version = reader.u64()?;
+            if format == Format::CatalogVersion && state.catalog.version == 0 {
                 return Err(Error::InvalidCheckpoint);
             }
         }
         for _ in 0..RecordSection::WriteSchema.read_count(&mut reader, format)? {
             let tablet = TabletId(reader.u64()?);
             let version = NonZeroU64::new(reader.u64()?).ok_or(Error::InvalidCheckpoint)?;
-            if tablet.0 == 0 || state.retired_tablets.contains_key(&tablet)
-                || state.write_schema_versions.last_key_value().is_some_and(|(&last, _)| tablet <= last)
+            if tablet.0 == 0 || state.tablets.retired_tablets.contains_key(&tablet)
+                || state.tablets.write_schema_versions.last_key_value().is_some_and(|(&last, _)| tablet <= last)
             {
                 return Err(Error::InvalidCheckpoint);
             }
-            state.write_schema_versions.insert(tablet, version);
+            state.tablets.write_schema_versions.insert(tablet, version);
         }
         for _ in 0..RecordSection::Snapshot.read_count(&mut reader, format)? {
             let id = SnapshotId(NonZeroU64::new(reader.u64()?).ok_or(Error::InvalidCheckpoint)?);
             let version = reader.u64()?;
             if version == 0 || version > state.latest_version
-                || state.held_snapshots.last_key_value().is_some_and(|(&last, _)| id <= last)
+                || state.snapshots.held_snapshots.last_key_value().is_some_and(|(&last, _)| id <= last)
             {
                 return Err(Error::InvalidCheckpoint);
             }
-            state.held_snapshots.insert(id, version);
+            state.snapshots.held_snapshots.insert(id, version);
         }
         for _ in 0..RecordSection::WriteReservation.read_count(&mut reader, format)? {
             let tablet = TabletId(reader.u64()?);
             let owner = WriteReservationId(NonZeroU64::new(reader.u64()?).ok_or(Error::InvalidCheckpoint)?);
-            if tablet.0 == 0 || state.retired_tablets.contains_key(&tablet)
-                || state.held_write_reservations.last_key_value().is_some_and(|(&last, _)| tablet <= last)
+            if tablet.0 == 0 || state.tablets.retired_tablets.contains_key(&tablet)
+                || state.locks.held_write_reservations.last_key_value().is_some_and(|(&last, _)| tablet <= last)
             {
                 return Err(Error::InvalidCheckpoint);
             }
-            state.held_write_reservations.insert(tablet, owner);
+            state.locks.held_write_reservations.insert(tablet, owner);
         }
         for _ in 0..RecordSection::ObjectLock.read_count(&mut reader, format)? {
             let lock = ObjectLock::decode(reader.take(OBJECT_LOCK_SIZE)?.try_into().unwrap())
@@ -768,13 +768,13 @@ impl Checkpoint {
             let transaction = TxId(reader.u64()?);
             let version = reader.u64()?;
             let timestamp_us = reader.u64()?;
-            if transaction.0 == 0 || transaction.0 > state.reserved_until || version == 0
+            if transaction.0 == 0 || transaction.0 > state.transactions.reserved_until || version == 0
                 || version > state.latest_version
-                || state.held_object_locks.last_key_value().is_some_and(|(&last, _)| lock <= last)
+                || state.locks.held_object_locks.last_key_value().is_some_and(|(&last, _)| lock <= last)
             {
                 return Err(Error::InvalidCheckpoint);
             }
-            state.held_object_locks.insert(lock, HeldObjectLock { lock, transaction, version, timestamp_us });
+            state.locks.held_object_locks.insert(lock, HeldObjectLock { lock, transaction, version, timestamp_us });
         }
         if format >= Format::HistoryFloor {
             let floor = reader.u64()?;
@@ -782,11 +782,11 @@ impl Checkpoint {
                 if floor > position.prev_scn {
                     return Err(Error::InvalidCheckpoint);
                 }
-                state.retained_history_floor = Some(floor);
+                state.snapshots.retained_history_floor = Some(floor);
             }
         }
-        let durable_floor = state.durable_read_floor();
-        state.checkpoint_read_floor = if format >= Format::CheckpointReadFloor {
+        let durable_floor = state.snapshots.durable_read_floor(state.latest_version);
+        state.checkpoints.read_floor = if format >= Format::CheckpointReadFloor {
             let floor = reader.u64()?;
             match floor {
                 u64::MAX if format == Format::Native => durable_floor,
@@ -803,31 +803,31 @@ impl Checkpoint {
             let replay_lsn = reader.u64()?;
             if tablet.0 == 0 || from_exclusive >= through || through > position.prev_scn
                 || replay_lsn == 0 || replay_lsn > position.curr_lsn
-                || state.physical_dependencies.last_key_value().is_some_and(|(&last, _)| tablet <= last)
-                || state.retired_tablets.get(&tablet)
-                    .is_some_and(|&version| version <= state.checkpoint_read_floor)
+                || state.tablets.physical_dependencies.last_key_value().is_some_and(|(&last, _)| tablet <= last)
+                || state.tablets.retired_tablets.get(&tablet)
+                    .is_some_and(|&version| version <= state.checkpoints.read_floor)
             {
                 return Err(Error::InvalidCheckpoint);
             }
-            state.physical_dependencies.insert(tablet, TabletPublication {
+            state.tablets.physical_dependencies.insert(tablet, TabletPublication {
                 tablet, from_exclusive, through, replay_lsn,
             });
         }
         if format >= Format::PhysicalDependencies
-            && state.discarded_versions.iter().any(|(tablet, &version)| {
-                version == state.latest_version && !state.physical_dependencies.contains_key(tablet)
+            && state.tablets.discarded_versions.iter().any(|(tablet, &version)| {
+                version == state.latest_version && !state.tablets.physical_dependencies.contains_key(tablet)
             })
         {
             return Err(Error::InvalidCheckpoint);
         }
         for _ in 0..RecordSection::LiveTablet.read_count(&mut reader, format)? {
             let tablet = TabletId(reader.u64()?);
-            if tablet.0 == 0 || state.retired_tablets.contains_key(&tablet)
-                || state.live_tablets.last().is_some_and(|&last| tablet <= last)
+            if tablet.0 == 0 || state.tablets.retired_tablets.contains_key(&tablet)
+                || state.tablets.live_tablets.last().is_some_and(|&last| tablet <= last)
             {
                 return Err(Error::InvalidCheckpoint);
             }
-            state.live_tablets.insert(tablet);
+            state.tablets.live_tablets.insert(tablet);
         }
         let redo_range = if format == Format::Native {
             let start = RedoStart { lsn: reader.u64()?, scn: reader.u64()? };

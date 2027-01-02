@@ -64,7 +64,6 @@ pub(super) struct LoweredGroup {
 pub struct PhysicalExprBuilder<'a> {
     standalone: bool,
     set_width: usize,
-    next_site: usize,
     grouped: Option<GroupProjection>,
     inputs: Vec<&'a [u64]>,
     outer_ends: Vec<usize>,
@@ -86,7 +85,7 @@ impl<'a> PhysicalExprBuilder<'a> {
     }
 
     pub fn join(inputs: Vec<&'a [u64]>) -> Self {
-        Self { inputs, standalone: false, set_width: 0, next_site: 0, grouped: None, outer_ends: Vec::new(), scalar_ids: Vec::new(), parameter_types: BTreeMap::new() }
+        Self { inputs, standalone: false, set_width: 0, grouped: None, outer_ends: Vec::new(), scalar_ids: Vec::new(), parameter_types: BTreeMap::new() }
     }
 
     pub(crate) fn correlated(parents: &[&'a [Vec<u64>]], local: &'a [Vec<u64>]) -> Self {
@@ -264,8 +263,6 @@ impl<'a> PhysicalExprBuilder<'a> {
     }
 
     fn call(&mut self, function: Arc<FunctionInfo>, volatility: sql_types::postgres::routines::Volatility, arguments: Box<[Arc<PhysicalExpr>]>) -> PhysicalExprKind {
-        let site = self.next_site;
-        self.next_site += 1;
         // Reduce immutable operands before constructing the enclosing operator.
         // This also makes the same literal available to EXPLAIN and execution.
         let mut arguments = arguments;
@@ -276,7 +273,7 @@ impl<'a> PhysicalExprBuilder<'a> {
                 }
             }
         }
-        PhysicalExprKind::Call { function, arguments, site, volatility }
+        PhysicalExprKind::Call { function, arguments, volatility }
     }
 
     fn compare(
@@ -635,7 +632,7 @@ impl<'a> PhysicalExprBuilder<'a> {
                     });
                 }
                 PhysicalExprKind::SqlCall {
-                    function: def.oid, plpgsql: def.language.is_procedural(),
+                    function: def.oid, procedural: def.language.is_procedural(),
                     arguments,
                     body: PhysicalExprBuilder::new(&ids).expression(&body)?,
                     assertions: def.assertions.iter().map(|check| {
@@ -709,12 +706,17 @@ impl<'a> PhysicalExprBuilder<'a> {
                     PhysicalExprKind::Input(slot)
                 }
             }
-            Expr::Call { function: query::Function::MinMax { greatest }, operands, return_type, .. } =>
+            Expr::Call { function: query::Function::MinMax { greatest }, operands, return_type, .. } => {
+                // Compare the declarations selected by common coercion. A text
+                // literal can still carry a bounded varchar storage layout.
+                if operands.iter().any(|arg| arg.sql_type().as_ref() != Some(return_type)) {
+                    return Err(PlanBuildError::Unsupported);
+                }
                 PhysicalExprKind::MinMax {
                     greatest: *greatest,
                     inputs: operands.iter().map(|v| self.expression(v)).collect::<Result<_, _>>()?,
-                    collation: return_type.base_type().text_collation(),
-                },
+                }
+            }
             Expr::Call { function: query::Function::UnnestArrays, operands, .. } if has_output_fields =>
                 PhysicalExprKind::SessionCall {
                     function: sql_types::postgres::routines::SessionFunction::UnnestArrays,
@@ -992,7 +994,9 @@ impl<'a> PhysicalExprBuilder<'a> {
                     .or_else(|| members.first()).ok_or(PlanBuildError::Unsupported)?;
                 let index = match operator {
                     query::ComparisonOperator::HashedMembership { equality, .. } =>
-                        physical_expr::IntegerMembership::prepare(*equality, &members),
+                        sql_function::HashedMembership::int4(
+                            *equality, members.iter().map(|member| member.evaluate(&[]).ok()),
+                        ).map(Arc::new),
                     _ => None,
                 };
                 // PostgreSQL builds an array for multiple non-row values.
@@ -1067,14 +1071,6 @@ impl<'a> PhysicalExprBuilder<'a> {
                     return Ok(result);
                 }
             }
-            Predicate::Like { operands: operands @ [value, pattern, escape], insensitive } => PhysicalExprKind::Like {
-                insensitive: *insensitive,
-                input: self.expression(value)?,
-                pattern: self.expression(pattern)?,
-                escape: self.expression(escape)?,
-                binary: value.try_return_type().is_some_and(|t| t.oid() == Oid::BYTEA),
-                collation: query::input_collation(&operands[..2]),
-            },
             Predicate::Not(expression) => PhysicalExprKind::Not(self.expression(expression)?),
             Predicate::Truth(expression) => PhysicalExprKind::Truth(self.expression(expression)?),
             _ => return Err(PlanBuildError::Unsupported),
@@ -1106,14 +1102,14 @@ impl<'a> PhysicalExprBuilder<'a> {
         if target.range_subtype().is_some() || target.is_composite() || target.record_element().is_some()
             || target.is_named_enum() || target.enum_element().is_some() || target.is_blob()
         {
-            return Self::build(PhysicalExprKind::AssignSqlValue { input, target: target.clone() }, target);
+            return Self::build(PhysicalExprKind::column_assignment(input, &target), target);
         }
         if target.is_varbinary() {
             input = Self::build(PhysicalExprKind::ToBinary(input), Oid::BYTEA.sql_type())?;
         }
         if target.is_integer() || target.is_varchar() || target.is_char() || target.is_varbinary() {
             return Self::build(
-                PhysicalExprKind::AssignSqlValue { input, target: target.clone() },
+                PhysicalExprKind::column_assignment(input, &target),
                 target,
             );
         }

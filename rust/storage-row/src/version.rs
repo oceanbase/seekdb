@@ -81,3 +81,15 @@ pub enum FrozenRowVersion {
         sequence: u64,
     },
 }
+
+impl FrozenRowVersion {
+    /// Order visible versions of one key. A final image supersedes every
+    /// statement from that commit. Pending writes still require a decision.
+    pub fn committed_order(self) -> Option<(u64, u64)> {
+        match self {
+            Self::Committed { version } => Some((version, u64::MAX)),
+            Self::Resolved { version, sequence } => Some((version, sequence)),
+            Self::Pending { .. } => None,
+        }
+    }
+}

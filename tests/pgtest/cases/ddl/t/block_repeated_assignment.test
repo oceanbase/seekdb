@@ -1,0 +1,80 @@
+--disable_query_log
+CREATE DOMAIN loop_positive AS int CHECK (VALUE > 0);
+--delimiter //
+CREATE FUNCTION repeat_assign(stop_at int) RETURNS text LANGUAGE plpgsql AS $$
+DECLARE
+  last_value int NOT NULL := -1;
+  previous loop_positive := 9;
+  source varchar;
+  shortened varchar(2);
+  answer text := '';
+  hits int := 0;
+BEGIN
+  BEGIN
+    FOR i IN 1..4 LOOP
+      last_value := NULLIF(i, stop_at);
+    END LOOP;
+  EXCEPTION WHEN null_value_not_allowed THEN
+    answer := answer || 'null ';
+  END;
+  BEGIN
+    FOR i IN 1..4 LOOP
+      previous := stop_at - i;
+    END LOOP;
+  EXCEPTION WHEN check_violation THEN
+    answer := answer || 'domain ';
+  END;
+  BEGIN
+    FOR i IN 1..4 LOOP
+      source := repeat('x', i);
+      shortened := source;
+    END LOOP;
+  EXCEPTION WHEN string_data_right_truncation THEN
+    answer := answer || 'length ';
+  END;
+  FOR i IN 1..4 LOOP
+    IF NULLIF(i, stop_at) > 1 THEN hits := hits + 1; END IF;
+  END LOOP;
+  RETURN answer || last_value || '/' || previous || '/' || shortened || '/' || hits;
+END $$//
+CREATE FUNCTION repeat_division(stop_at int) RETURNS text LANGUAGE plpgsql AS $$
+DECLARE
+  quotient int := 999;
+BEGIN
+  FOR i IN 1..4 LOOP
+    quotient := 12 / (i - stop_at);
+  END LOOP;
+  RETURN 'ok/' || quotient;
+EXCEPTION WHEN division_by_zero THEN
+  RETURN SQLSTATE || '/' || quotient;
+END $$//
+--delimiter ;
+SELECT repeat_assign(3) AS third, repeat_assign(5) AS none, repeat_assign(4) AS fourth;
+SELECT repeat_division(3) AS late_error, repeat_division(1) AS early_error,
+       repeat_division(0) AS recovered;
+DROP FUNCTION repeat_division(int);
+DROP FUNCTION repeat_assign(int);
+DROP DOMAIN loop_positive;
+
+-- The same expression and SELECT recur after the transaction owner changes.
+CREATE TABLE assignment_steps(saved int, observed bigint);
+--delimiter //
+DO $$
+DECLARE
+  n int := 0;
+  seen bigint;
+BEGIN
+  FOR i IN 1..3 LOOP
+    n := n + i;
+    SELECT coalesce(sum(saved), 0) INTO seen FROM assignment_steps;
+    INSERT INTO assignment_steps VALUES (n, seen);
+    IF i = 1 THEN
+      COMMIT AND CHAIN;
+    ELSIF i = 2 THEN
+      ROLLBACK AND CHAIN;
+    END IF;
+  END LOOP;
+END $$//
+--delimiter ;
+SELECT saved, observed FROM assignment_steps ORDER BY saved;
+DROP TABLE assignment_steps;

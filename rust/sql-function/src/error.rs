@@ -67,6 +67,8 @@ pub enum FunctionError {
     InputOutOfRange,
     NegativeSubstringLength,
     StringTooLong,
+    ValueTooLong,
+    Assignment(crate::assignment::AssignmentDiagnostic),
     Interrupted(ExecutionInterruption),
     NegationOverflow,
     NumericFunctionOverflow,

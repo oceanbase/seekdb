@@ -60,11 +60,17 @@ impl MemoryBudget {
         (worker, exhausted)
     }
 
+    /// Keep the same counter while restricting how much of it this user may fill.
+    pub fn capped(&self, limit: usize) -> Self {
+        let mut budget = self.clone();
+        budget.limit = budget.limit.min(limit);
+        budget
+    }
+
     /// Suspended portals share session accounting. A statement or parallel
     /// participant may further restrict the limits without resetting usage.
     pub fn for_execution(&self, control: crate::operator::ExecContext<'_>) -> Self {
-        let mut budget = self.clone();
-        budget.limit = budget.limit.min(control.memory_budget_bytes());
+        let mut budget = self.capped(control.memory_budget_bytes());
         budget.sort_target = control.sort_target;
         budget.hash_target = control.hash_target;
         if let Some(limit) = control.spill_limit() {
@@ -88,6 +94,20 @@ impl MemoryBudget {
         (build, exhausted)
     }
 
+    /// Optional reuse must leave room for subsequent operators. As with
+    /// cached inner queries, admit entries within a quarter of the limit.
+    /// The counter is still shared with the rest of the execution.
+    pub fn for_optional_cache(&self, control: crate::operator::ExecContext<'_>) -> Self {
+        let mut budget = self.for_execution(control);
+        budget.limit /= 4;
+        budget
+    }
+
+    /// Admission hint only. A reservation still checks the shared counter.
+    pub fn remaining(&self) -> usize {
+        self.limit.saturating_sub(self.used.load(Ordering::Relaxed))
+    }
+
     pub fn reserve(&self) -> Reservation {
         Reservation { budget: self.clone(), bytes: 0 }
     }
@@ -107,7 +127,8 @@ pub struct Reservation {
 }
 
 impl Reservation {
-    pub(super) fn bytes(&self) -> usize { self.bytes }
+    /// The bytes still charged to the shared budget by this reservation.
+    pub fn bytes(&self) -> usize { self.bytes }
 
     pub(super) fn exceeds_sort_target(&self, additional: usize) -> bool {
         self.budget.sort_target.is_some_and(|limit| self.bytes.saturating_add(additional) > limit)

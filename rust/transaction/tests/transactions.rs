@@ -99,6 +99,214 @@ fn write(
 }
 
 #[test]
+fn catalog_generation_tracks_visible_ddl_across_shared_and_retired_views() {
+    let (_dir, engine) = new_engine();
+    let initial = engine.snapshot(None).unwrap();
+    let generation = initial.catalog_generation().unwrap();
+    let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    write(&engine, &writer, TabletId(20), &[Mutation::put(b"k", b"v")]).unwrap();
+    engine.commit(&writer).unwrap();
+    assert_eq!(initial.catalog_generation(), Some(generation));
+
+    let before = engine.snapshot(None).unwrap();
+    let ddl = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    engine.invalidate_on_commit(&ddl, &[7]).unwrap();
+    let private = engine.snapshot(Some(&ddl)).unwrap();
+    assert_eq!(private.catalog_generation(), None);
+    assert_eq!(before.catalog_generation(), Some(generation));
+    assert_eq!(engine.snapshot(None).unwrap().catalog_generation(), Some(generation));
+
+    write(&engine, &ddl, TabletId(20), &[Mutation::put(b"definition", b"new")]).unwrap();
+    engine.commit(&ddl).unwrap();
+    assert_eq!(initial.catalog_generation(), None);
+    assert_eq!(before.catalog_generation(), None);
+    assert_eq!(private.catalog_generation(), None);
+    let published = engine.snapshot(None).unwrap().catalog_generation().unwrap();
+    assert!(published > generation);
+    let reader = engine.begin(Isolation::ReadCommitted, true).unwrap();
+    assert_eq!(engine.snapshot(Some(&reader)).unwrap().catalog_generation(), Some(published));
+    engine.commit(&reader).unwrap();
+}
+
+#[test]
+fn relation_readers_block_ddl_on_each_table_and_respect_savepoints() {
+    use transaction::{LockObject, ObjectLockKind, ObjectLockMode, ObjectLockOwner};
+    use ObjectLockMode::{AccessExclusive, AccessShare};
+
+    let (_dir, engine) = new_engine();
+    let engine = Arc::new(engine);
+    let begin = |client| engine.begin_for_client(Isolation::ReadCommitted, false, None, client, true).unwrap();
+    let table = |id| LockObject { kind: ObjectLockKind::Table, id: NonZeroU64::new(id).unwrap() };
+    let lock = |tx: &Transaction, id, mode, timeout| {
+        engine.wait_for_object_locks(
+            tx, vec![(table(id), mode)], ObjectLockOwner { category: 0, id: 0 },
+            false, None, 0, timeout,
+        )
+    };
+    let reader = begin(1);
+    for id in [1, 2, 2] {
+        lock(&reader, id, AccessShare, Duration::ZERO).unwrap();
+    }
+    let view = engine.snapshot(None).unwrap();
+    let locks = view.lock_activity().unwrap().objects;
+    assert_eq!(locks.len(), 2);
+    for id in [1, 2] {
+        assert!(locks.iter().any(|l| l.client_id == 1 && l.object == table(id) && l.mode == AccessShare));
+    }
+
+    let ddl = begin(2);
+    thread::scope(|scope| {
+        let waiter = scope.spawn(|| lock(&ddl, 2, AccessExclusive, Duration::from_secs(5)));
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !engine.lock_waiting_clients().contains_key(&2) {
+            assert!(Instant::now() < deadline);
+            thread::yield_now();
+        }
+        assert_eq!(engine.blocking_clients(2), [1].into());
+        // An existing reader may reenter, but a newcomer must not bypass DDL.
+        lock(&reader, 2, AccessShare, Duration::ZERO).unwrap();
+        let other = begin(3);
+        assert_eq!(lock(&other, 2, AccessShare, Duration::ZERO), Err(TxFailure::Conflict.into()));
+        let save = engine.savepoint(&reader).unwrap();
+        lock(&reader, 3, AccessShare, Duration::ZERO).unwrap();
+        engine.rollback_to(&reader, &save).unwrap();
+        lock(&other, 3, AccessExclusive, Duration::ZERO).unwrap();
+        assert_eq!(lock(&other, 1, AccessExclusive, Duration::ZERO), Err(TxFailure::Conflict.into()));
+        engine.abort(&other).unwrap();
+        assert_eq!(engine.blocking_clients(2), [1].into());
+        assert!(matches!(engine.commit_with_storage(&reader).unwrap(), CommitProgress::Published(_)));
+        waiter.join().unwrap().unwrap();
+    });
+    engine.abort(&ddl).unwrap();
+    assert!(view.lock_activity().unwrap().objects.is_empty());
+}
+
+#[test]
+fn relation_lock_upgrades_obey_ddl_queue_and_rollback() {
+    use transaction::{LockObject, ObjectLockKind, ObjectLockMode, ObjectLockOwner};
+    use ObjectLockMode::{AccessShare, Exclusive, RowExclusive, RowShare, Share, ShareUpdateExclusive};
+
+    let (_dir, engine) = new_engine();
+    let engine = Arc::new(engine);
+    let begin = |client| engine.begin_for_client(Isolation::ReadCommitted, false, None, client, true).unwrap();
+    let table = LockObject { kind: ObjectLockKind::Table, id: NonZeroU64::new(1).unwrap() };
+    let lock = |tx: &Transaction, mode, timeout| {
+        engine.wait_for_object_locks(
+            tx, vec![(table, mode)], ObjectLockOwner { category: 0, id: 0 },
+            false, None, 0, timeout,
+        )
+    };
+    let writer = begin(1);
+    let ddl = begin(2);
+    let other = begin(3);
+    let now = Duration::ZERO;
+    let conflict = Err(TxFailure::Conflict.into());
+    lock(&writer, AccessShare, now).unwrap();
+    lock(&writer, RowShare, now).unwrap();
+    assert_eq!(lock(&ddl, Exclusive, now), conflict);
+    // An atomic multi-object request can include a previously granted mode.
+    let second = LockObject { id: NonZeroU64::new(2).unwrap(), ..table };
+    engine.wait_for_object_locks(
+        &writer, vec![(table, RowShare), (second, AccessShare)],
+        ObjectLockOwner { category: 0, id: 0 }, false, None, 0, now,
+    ).unwrap();
+    let activity = engine.snapshot(None).unwrap().lock_activity().unwrap();
+    assert_eq!(activity.objects.iter().filter(|l| l.object == table && l.mode == RowShare).count(), 1);
+    let save = engine.savepoint(&writer).unwrap();
+    lock(&writer, RowExclusive, now).unwrap();
+    lock(&other, RowExclusive, now).unwrap();
+    lock(&other, ShareUpdateExclusive, now).unwrap();
+    engine.abort(&other).unwrap();
+
+    thread::scope(|scope| {
+        let waiter = scope.spawn(|| lock(&ddl, Share, Duration::from_secs(5)));
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !engine.lock_waiting_clients().contains_key(&2) {
+            assert!(Instant::now() < deadline);
+            thread::yield_now();
+        }
+        assert_eq!(engine.blocking_clients(2), [1].into());
+        lock(&writer, RowExclusive, now).unwrap();
+        let newcomer = begin(4);
+        assert_eq!(lock(&newcomer, RowExclusive, now), conflict);
+        lock(&newcomer, RowShare, now).unwrap();
+        engine.abort(&newcomer).unwrap();
+        engine.rollback_to(&writer, &save).unwrap();
+        waiter.join().unwrap().unwrap();
+    });
+    assert_eq!(lock(&writer, RowExclusive, now), conflict);
+    assert_eq!(lock(&ddl, Exclusive, now), conflict);
+    engine.abort(&writer).unwrap();
+    lock(&ddl, Exclusive, now).unwrap();
+    engine.abort(&ddl).unwrap();
+}
+
+#[test]
+fn shared_reads_follow_the_current_transaction_and_visible_rows() {
+    let (_dir, engine) = new_engine();
+    let tablet = TabletId(1);
+    let reader = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    let get = |view| engine.reader().read_batch(view, tablet, &[b"k"]).unwrap().pop().unwrap();
+    let original = engine.snapshot(Some(&reader)).unwrap();
+    let next = engine.snapshot(Some(&reader)).unwrap();
+    assert!(original.can_share_read_view(&next));
+
+    // Readers can pin the same committed history but have different owners.
+    let peer = engine.snapshot(Some(&writer)).unwrap();
+    let retained = original.retain_shared_read(&peer).unwrap();
+    assert!(retained.can_share_read_view(&next));
+    assert!(!original.can_share_read_view(&peer));
+    write(&engine, &writer, tablet, &[Mutation::put(b"k", b"committed")]).unwrap();
+    engine.commit(&writer).unwrap();
+    let published = engine.snapshot(Some(&reader)).unwrap();
+    assert_eq!(original.catalog_generation(), published.catalog_generation());
+    assert!(original.retain_shared_read(&published).is_none());
+    assert!(!original.can_share_read_view(&published));
+    assert_eq!(get(&original), None);
+    assert_eq!(get(&published).unwrap(), b"committed");
+
+    write(&engine, &reader, tablet, &[Mutation::put(b"k", b"private")]).unwrap();
+    let private = engine.snapshot(Some(&reader)).unwrap();
+    assert!(private.retain_shared_read(&published).is_none());
+    assert!(!published.can_share_read_view(&private));
+    assert_eq!(get(&published).unwrap(), b"committed");
+    assert_eq!(get(&private).unwrap(), b"private");
+    engine.abort(&reader).unwrap();
+}
+
+#[test]
+fn catalog_rechecks_use_the_transaction_read_view() {
+    let (_dir, engine) = new_engine();
+    let (_other_dir, other) = new_engine();
+    let view = engine.snapshot(None).unwrap();
+    let original = view.catalog_generation().unwrap();
+    let reader = engine.begin(Isolation::ReadCommitted, true).unwrap();
+    let fixed = engine.begin(Isolation::RepeatableRead, true).unwrap();
+    for tx in [&reader, &fixed] {
+        assert_eq!(engine.snapshot_catalog_generation(tx, &view), Ok(Some(original)));
+        assert_eq!(other.snapshot_catalog_generation(tx, &view), Err(Error::InvalidHandle));
+    }
+
+    let ddl = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    engine.invalidate_on_commit(&ddl, &[7]).unwrap();
+    assert_eq!(engine.snapshot_catalog_generation(&ddl, &view), Ok(None));
+    write(&engine, &ddl, TabletId(20), &[Mutation::put(b"column", b"new")]).unwrap();
+    engine.commit(&ddl).unwrap();
+
+    let published = engine.snapshot(None).unwrap().catalog_generation().unwrap();
+    assert!(published > original);
+    assert_eq!(engine.snapshot_catalog_generation(&reader, &view), Ok(Some(published)));
+    assert_eq!(engine.snapshot_catalog_generation(&fixed, &view), Ok(None));
+    for tx in [&reader, &fixed] {
+        let expected = engine.snapshot(Some(tx)).unwrap().catalog_generation();
+        assert_eq!(engine.snapshot_catalog_generation(tx, &view), Ok(expected));
+        engine.commit(tx).unwrap();
+        assert_eq!(engine.snapshot_catalog_generation(tx, &view), Err(Error::Finished));
+    }
+}
+
+#[test]
 fn row_writes_preserve_catalog_cache_visibility_until_catalog_changes() {
     let (_dir, engine) = new_engine();
     let initial = engine.snapshot(None).unwrap();
@@ -1891,6 +2099,12 @@ fn incremental_eviction_preserves_writes_on_both_sides_of_the_cursor() {
     assert_eq!(step(), (1, true));
     let later = [[0, 0], [255, 255]];
     let latest = commit(&later);
+    // A storage export can start between two batches. Its pinned slots must
+    // survive even when earlier batches already published the whole interval.
+    let export = engine.freeze_committed_tablet(tablet, installed.through).unwrap();
+    assert_eq!(step(), (0, false));
+    let (_, rows) = export.into_rows();
+    assert_eq!(rows.collect::<Result<Vec<_>, _>>().unwrap().len(), later.len());
     let mut removed = 1;
     for i in 0..=keys.len() + later.len() {
         let (count, more) = step();
@@ -2032,6 +2246,76 @@ fn abort_passes_held_ddl_but_a_later_commit_waits() {
     );
     assert_eq!(wal.applied_tail().unwrap().prev_scn, scn);
     assert_eq!(read(), [Some(b"later".to_vec()), None, None]);
+}
+
+#[test]
+fn active_writer_and_object_ids_survive_admission_rotation_and_replay() {
+    let (dir, wal) = new_wal();
+    let engine = recover(wal.clone());
+    let tablet = TabletId(75);
+    let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    write(&engine, &writer, tablet, &[Mutation::put(b"k", b"saved")]).unwrap();
+    let checkpoint = engine.checkpoint().unwrap();
+    // Consume the shared ID space without opening additional transactions.
+    let mut last = writer.id().0;
+    for _ in 0..3000 {
+        let id = engine.allocate_object_id().unwrap().get();
+        assert!(id > last);
+        last = id;
+    }
+    engine.close_admission().unwrap();
+    assert!(!engine.transactions_drained().unwrap());
+    engine.commit(&writer).unwrap();
+    assert!(engine.transactions_drained().unwrap());
+    drop((writer, engine, wal));
+
+    let engine = recover_from(Stream::open(dir.path()).unwrap(), Some(checkpoint.bytes()));
+    assert!(engine.allocate_object_id().unwrap().get() > last);
+    let view = engine.snapshot(None).unwrap();
+    assert_eq!(view.reader().read_batch(&view, tablet, &[b"k"]).unwrap(), [Some(b"saved".to_vec())]);
+}
+
+#[test]
+fn snapshots_never_split_a_commit_across_tablets_or_replay() {
+    let (dir, wal) = new_wal();
+    let engine = recover(wal.clone());
+    let [a, b] = [TabletId(71), TabletId(72)];
+    let write_pair = |value: u8| {
+        let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+        for tablet in [a, b] {
+            write(&engine, &tx, tablet, &[Mutation::put(b"k", &[value])]).unwrap();
+        }
+        tx
+    };
+    let read = |view: &transaction::Snapshot, tablet| {
+        view.reader().read_batch(view, tablet, &[b"k"]).unwrap().pop().unwrap().unwrap()
+    };
+    engine.commit(&write_pair(0)).unwrap();
+    let checkpoint = engine.checkpoint().unwrap();
+    let oldest = engine.snapshot(None).unwrap();
+    for value in 1..=32 {
+        let tx = write_pair(value);
+        let receipt = engine.submit_row_commit(&tx).unwrap().unwrap();
+        // This snapshot may precede or follow publication. Its two reads
+        // straddle completion and must agree in either case.
+        let view = engine.snapshot(None).unwrap();
+        let first = read(&view, a);
+        assert!(matches!(receipt.wait().unwrap(), Outcome::Committed { .. }));
+        assert!(first == [value - 1] || first == [value]);
+        assert_eq!(read(&view, b), first);
+        let latest = engine.snapshot(None).unwrap();
+        assert_eq!(read(&latest, a), [value]);
+        assert_eq!(read(&latest, b), [value]);
+    }
+    engine.abort(&write_pair(33)).unwrap();
+    assert_eq!(read(&oldest, a), [0]);
+    assert_eq!(read(&oldest, b), [0]);
+    drop((oldest, engine, wal));
+
+    let engine = recover_from(Stream::open(dir.path()).unwrap(), Some(checkpoint.bytes()));
+    let view = engine.snapshot(None).unwrap();
+    assert_eq!(read(&view, a), [32]);
+    assert_eq!(read(&view, b), [32]);
 }
 
 #[test]
@@ -2365,4 +2649,147 @@ fn a_stalled_writer_waits_only_for_its_own_redo_and_is_woken_by_fencing() {
     assert_eq!(stopped.unwrap(), Err(Error::Fenced));
     task.join().unwrap();
     sibling.join().unwrap();
+}
+
+#[test]
+fn simultaneous_row_waits_abort_one_writer_and_wake_the_other() {
+    let (_dir, engine) = new_engine();
+    let table = TabletId(7);
+    let left = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    let right = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    write(&engine, &left, table, &[Mutation::put(b"a", b"left")]).unwrap();
+    write(&engine, &right, table, &[Mutation::put(b"b", b"right")]).unwrap();
+    let a = engine.begin_statement(&left).unwrap();
+    let b = engine.begin_statement(&right).unwrap();
+    let start = std::sync::Barrier::new(2);
+    let pair = std::thread::scope(|scope| {
+        let first = scope.spawn(|| {
+            start.wait();
+            engine.watch_statement_write_blocker(&left, &a, table, &[b"b"])
+        });
+        start.wait();
+        let second = engine.watch_statement_write_blocker(&right, &b, table, &[b"a"]);
+        (first.join().unwrap(), second)
+    });
+    let (victim, winner, statement, signal) = match pair {
+        (Err(Error::Outcome(TxFailure::Deadlock)), Ok(Some(signal))) => {
+            (&left, &right, &b, signal)
+        }
+        (Ok(Some(signal)), Err(Error::Outcome(TxFailure::Deadlock))) => {
+            (&right, &left, &a, signal)
+        }
+        _ => panic!("expected one victim and one waiting writer"),
+    };
+    assert!(signal.is_ready());
+    assert_eq!(engine.transaction_outcome(victim), Ok(Outcome::Aborted));
+    engine.end_statement(winner, statement, false).unwrap();
+    engine.commit(winner).unwrap();
+}
+
+#[test]
+fn checkpoint_selection_rejects_stale_cuts_and_keeps_later_changes_dirty() {
+    let (_dir, engine) = new_engine();
+    let (_other_dir, other) = new_engine();
+    let first = engine.capture_checkpoint_records(&Default::default()).unwrap();
+    let competing = engine.capture_checkpoint_records(&Default::default()).unwrap();
+    assert_eq!(other.acknowledge_checkpoint_records(&first), Err(Error::InvalidHandle));
+    let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    write(&engine, &writer, TabletId(7), &[Mutation::put(b"a", b"late")]).unwrap();
+    engine.commit(&writer).unwrap();
+
+    engine.acknowledge_checkpoint_records(&first).unwrap();
+    engine.acknowledge_checkpoint_records(&first).unwrap();
+    assert!(engine.has_checkpoint_changes());
+    assert_eq!(engine.acknowledge_checkpoint_records(&competing), Err(Error::InvalidCheckpoint));
+    let next = engine.capture_checkpoint_records(&Default::default()).unwrap();
+    engine.acknowledge_checkpoint_records(&next).unwrap();
+    assert_eq!(engine.acknowledge_checkpoint_records(&first), Err(Error::InvalidCheckpoint));
+    let snapshot = engine.snapshot(None).unwrap();
+    assert_eq!(
+        engine.reader().read_batch(&snapshot, TabletId(7), &[b"a"]).unwrap(),
+        [Some(b"late".to_vec())],
+    );
+}
+
+#[test]
+fn read_only_commit_wakes_concurrent_ddl_waiting_for_previous_holders() {
+    use transaction::{LockObject, ObjectLockKind, ObjectLockMode, ObjectLockOwner};
+
+    let (_dir, engine) = new_engine();
+    let engine = Arc::new(engine);
+    let begin = |client| engine.begin_for_client(Isolation::ReadCommitted, false, None, client, true).unwrap();
+    let reader = begin(1);
+    let mut ddl = begin(2);
+    ddl.set_wait_limits(None, Some(Duration::from_secs(3)));
+    let table = LockObject { kind: ObjectLockKind::Table, id: NonZeroU64::new(1).unwrap() };
+    engine.wait_for_object_locks(
+        &reader, vec![(table, ObjectLockMode::AccessShare)],
+        ObjectLockOwner { category: 0, id: 0 }, false, None, 0, Duration::ZERO,
+    ).unwrap();
+    thread::scope(|scope| {
+        let waiter = scope.spawn(|| {
+            engine.wait_for_relation_holders(&ddl, table.id, ObjectLockMode::AccessExclusive)
+        });
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !engine.lock_waiting_clients().contains_key(&2) {
+            assert!(Instant::now() < deadline);
+            thread::yield_now();
+        }
+        assert!(matches!(engine.commit_with_storage(&reader).unwrap(), CommitProgress::Published(_)));
+        waiter.join().unwrap().unwrap();
+    });
+    engine.commit(&ddl).unwrap();
+}
+
+#[test]
+fn checkpoint_selection_retains_prior_pages_for_readers_across_install() {
+    let (_dir, wal) = new_wal();
+    let tablet = TabletId(20);
+    let pages = Arc::new(std::sync::Mutex::new(std::collections::BTreeMap::<Vec<u8>, Vec<u8>>::new()));
+    let source = pages.clone();
+    let mut recovery = Recovery::open_paged(
+        wal.clone(), None,
+        Arc::new(move |key| source.lock().unwrap().get(key).cloned().ok_or(Error::InvalidCheckpoint)),
+        tablet,
+    ).unwrap();
+    recovery.validate_physical_coverage(&[]).unwrap();
+    recovery.seal(wal.applied_tail().unwrap().curr_lsn).unwrap();
+    let engine = Arc::new(recovery.promote().unwrap());
+    // Spread the directory over more pages than the recent-page cache.
+    let ids: Vec<_> = (1..=300).map(|n| TabletId(n << 12)).collect();
+    let ddl = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    engine.stage_tablet_creation(&ddl, &ids).unwrap();
+    let CommitProgress::Install(receipt) = engine.commit_with_storage(&ddl).unwrap() else {
+        panic!("expected a durable receipt");
+    };
+    receipt.publish().unwrap();
+
+    let publish = |key: &[u8]| {
+        let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+        write(&engine, &tx, tablet, &[Mutation::put(key, b"v")]).unwrap();
+        engine.commit(&tx).unwrap();
+        let tail = wal.applied_tail().unwrap();
+        TabletPublication { tablet, from_exclusive: 0, through: tail.prev_scn, replay_lsn: tail.curr_lsn }
+    };
+    let root = publish(b"a");
+    let initial = engine.capture_checkpoint_records(&[(tablet, root)].into()).unwrap();
+    pages.lock().unwrap().extend(initial.entries().map(|(k, v)| (k.to_vec(), v.to_vec())));
+    assert_eq!(initial.required_publications(), &[root]);
+    engine.acknowledge_checkpoint_records(&initial).unwrap();
+    assert!(matches!(engine.snapshot(None).unwrap().pin_physical(tablet, None), Err(Error::PhysicalMergeRequired)));
+    let lease = engine.snapshot(None).unwrap().pin_physical(tablet, Some(root)).unwrap();
+
+    let newer = publish(b"b");
+    let roots = [(tablet, newer)].into();
+    let next = engine.capture_checkpoint_records(&roots).unwrap();
+    assert_eq!(next.required_publications(), &[newer]);
+    let live = engine.live_tablets().unwrap();
+    assert!(ids.iter().all(|id| live.contains(id)));
+    // Publication can replace the backing pages before acknowledgment.
+    // The captured records must retain enough information for the old lease.
+    pages.lock().unwrap().clear();
+    engine.acknowledge_checkpoint_records(&next).unwrap();
+    assert!(lease.read_changes(&[b"b"]).unwrap()[0].is_none());
+    let latest = engine.snapshot(None).unwrap().pin_physical(tablet, Some(root)).unwrap();
+    assert!(latest.read_changes(&[b"b"]).unwrap()[0].is_some());
 }

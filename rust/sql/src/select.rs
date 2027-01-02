@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+mod scalar;
+pub(crate) use scalar::{prepare_scalar, ScalarProgram};
 mod query_catalog;
 use query_catalog::QueryCatalog;
 use optimizer::physical_planner::join;
@@ -276,6 +278,37 @@ pub(crate) struct CompiledQuery<T, I> {
 impl<T, I> CompiledQuery<T, I> {
     pub(crate) fn into_physical(self) -> PhysicalPlan<T, I> { self.plan }
 
+    /// Only a projection over exactly one empty input row can be reduced to
+    /// scalar evaluation without losing filters, locks or statement options.
+    pub(crate) fn prepare_expression(
+        &self, types: &[Option<SqlType>], sources: &[usize],
+    ) -> Option<ScalarProgram> {
+        if self.locks_rows || self.expanded || !self.records.is_empty()
+            || self.retained_ctes.is_some() || self.timeout_hint_us.is_some()
+        {
+            return None;
+        }
+        let Operator::Projection {
+            input, expressions: physical_plan::Projection::Expressions { items, memo_slots, .. },
+        } = &self.plan.root else { return None };
+        if !matches!(input.as_ref(), Operator::OneRow) {
+            return None;
+        }
+        match items.as_slice() {
+            [physical_plan::ProjectionItem::Compute { expr, result_type }]
+                if expr.result_type() == result_type =>
+                    prepare_scalar(expr, types, *memo_slots, sources),
+            [physical_plan::ProjectionItem::Constant(value)] if types.is_empty() => {
+                let [column] = self.columns.as_slice() else { return None };
+                let expr = physical_expr::PhysicalExpr::constant(
+                    value.clone(), column.descriptor.sql_type.clone(),
+                );
+                prepare_scalar(&expr, types, 0, sources)
+            }
+            _ => None,
+        }
+    }
+
     pub(crate) fn supports_backward_scan(&self) -> bool {
         let mut node = &self.plan.root;
         while let Operator::Projection { input, .. }
@@ -336,8 +369,8 @@ impl<T, I> CompiledQuery<T, I> {
         (0..count).map(|slot| self.parameter_type(slot).cloned()).collect()
     }
 
-    pub(crate) fn streaming_scan(&self) -> Option<&T> {
-        self.plan.streaming_scan()
+    pub(crate) fn batch_scan(&self) -> Option<&T> {
+        self.plan.batch_scan()
     }
 
     /// Specialize a fresh plan only. A NULL key must retain the executor's
@@ -1120,7 +1153,7 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
                     PhysicalExpr::input(InputSlot(0), state.clone()),
                 ];
                 return Ok(PhysicalExpr::try_new(
-                    PhysicalExprKind::MinMax { inputs, greatest, collation: None }, state.clone(),
+                    PhysicalExprKind::MinMax { inputs, greatest }, state.clone(),
                 )?);
             }
             let callback = self.resolver.aggregate_callback(oid)?;

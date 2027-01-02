@@ -575,7 +575,7 @@ impl<
         let control = ctx.control;
         let memory = ctx.memory;
         let eval = ctx.eval;
-        let check = || control.check().map_err(E::from);
+        let check = || control.check_with_poll(eval.interrupt_poll).map_err(E::from);
         macro_rules! pull {
             ($child:expr, $plan:expr) => {
                 &mut |n| $child.next($plan, ctx, measurements, stream, n)
@@ -991,7 +991,7 @@ impl<
                 let (rows, _) = source.as_mut().unwrap();
                 Scan(|| {
                     check()?;
-                    Ok(rows.next().transpose()?)
+                    Ok(super::next_function_row(rows)?.map(physical_expr::SetRow::into_values))
                 })
                 .next_batch(max)
             }

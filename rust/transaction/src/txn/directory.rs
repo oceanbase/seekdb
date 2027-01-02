@@ -12,9 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::{collections::BTreeMap, num::NonZeroU64, ops::Index, sync::{OnceLock, atomic::Ordering}};
+use std::{collections::BTreeMap, num::NonZeroU64, ops::Index, sync::{OnceLock, atomic::{AtomicU64, AtomicUsize, Ordering}}};
 
-use super::{Outcome, TxEntry, TxId};
+use std::sync::{Arc, Mutex};
+use super::{serializable, Outcome, TxEntry, TxId};
 
 // Keep the original allocations intact until the caller releases the directory lock.
 type RetiredEntries = Vec<Box<TxEntry>>;
@@ -23,6 +24,14 @@ type RetiredEntries = Vec<Box<TxEntry>>;
 /// available to retained handles and checkpoint rows until reclamation.
 #[derive(Default)]
 pub(crate) struct TransactionDirectory {
+    pub(super) serializable: Arc<Mutex<serializable::History>>,
+    pub(super) highest_completed: u64,
+    pub(super) exposed_outcomes: BTreeMap<TxId, Outcome>,
+    // The durable reservation may span multiple admission pages. Never
+    // issue its unused suffix again after recovery.
+    pub(crate) reserved_until: u64,
+    last_id: AtomicU64,
+    undecided: AtomicUsize,
     active: BTreeMap<TxId, Box<TxEntry>>,
     admissions: Admissions,
     decided: Decisions,
@@ -112,6 +121,33 @@ impl Admissions {
 }
 
 impl TransactionDirectory {
+    // ID allocation and filling the per-ID OnceLock share the read side
+    // of the publication barrier. A page rotation observes both or neither.
+    pub(super) fn take_reserved_id(&self) -> Option<NonZeroU64> {
+        let previous = self.last_id.try_update(Ordering::Relaxed, Ordering::Relaxed, |last| {
+            (last < self.admission_limit()).then(|| last + 1)
+        }).ok()?;
+        NonZeroU64::new(previous + 1)
+    }
+
+    pub(super) fn last_id(&self) -> u64 {
+        self.last_id.load(Ordering::Acquire)
+    }
+
+    pub(super) fn active_count(&self) -> usize {
+        self.undecided.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn finish(&self) {
+        let before = self.undecided.fetch_sub(1, Ordering::Relaxed);
+        debug_assert_ne!(before, 0);
+    }
+
+    pub(super) fn promote(&mut self, active: usize) {
+        *self.last_id.get_mut() = self.reserved_until;
+        *self.undecided.get_mut() = active;
+    }
+
     pub(crate) fn get(&self, id: &TxId) -> Option<&TxEntry> {
         self.admissions.index(*id).and_then(|i| self.admissions.slots[i].1.get().map(Box::as_ref))
             .or_else(|| self.active.get(id).or_else(|| self.decided.get(id)).map(Box::as_ref))
@@ -127,7 +163,7 @@ impl TransactionDirectory {
     }
 
     pub(super) fn reserve_admissions(&mut self, admissions: Admissions) -> (Admissions, RetiredEntries) {
-        // The caller drops the old page after releasing State. Completed local
+        // The caller drops the old page after releasing Publication. Completed local
         // transactions are common and destroying their allocations can be slow.
         let mut previous = std::mem::replace(&mut self.admissions, admissions);
         let closed = self.take_closed_admissions();
@@ -147,6 +183,7 @@ impl TransactionDirectory {
     pub(crate) fn admit(&self, entry: TxEntry) {
         let i = self.admissions.index(entry.visibility.id()).expect("transaction ID has a reserved slot");
         assert!(self.admissions.slots[i].1.set(Box::new(entry)).is_ok());
+        self.undecided.fetch_add(1, Ordering::Relaxed);
     }
 
     pub(crate) fn restore(&mut self, entry: TxEntry) {
@@ -204,7 +241,7 @@ impl TransactionDirectory {
     }
 
     /// Advance the live engine's sweep independently of checkpoint selection.
-    /// Retire entries under State, but destroy them after releasing it.
+    /// Retire entries under Publication, but destroy them after releasing it.
     pub(super) fn reclaim_batch(&mut self) -> (bool, RetiredEntries) {
         let (pass, mut retired) = match self.sweep.take() {
             Some(pass) => (pass, Vec::new()),

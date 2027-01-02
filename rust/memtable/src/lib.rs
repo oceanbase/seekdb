@@ -162,9 +162,13 @@ impl<C> MemTable<C> {
     /// The owner excludes new pins for the duration of reclamation.
     pub fn reclaim(&self) -> RwLockWriteGuard<'_, Rows<C>> {
         let rows = self.rows.write().unwrap();
+        self.assert_reclaimable();
+        rows
+    }
+
+    fn assert_reclaimable(&self) {
         assert_eq!(self.exports.load(Ordering::Acquire), 0);
         assert_eq!(self.writers.load(Ordering::Acquire), 0);
-        rows
     }
 
     pub fn draining(&self) -> bool {
@@ -287,6 +291,21 @@ impl<C> Generation<C> {
             .iter()
             .take_while(|&&key| lower.is_none_or(|lo| lo <= key) && upper.is_none_or(|hi| key < hi))
             .count()
+    }
+
+    fn parts_in<'a>(
+        &'a self,
+        bounds: (Bound<&[u8]>, Bound<&[u8]>),
+    ) -> impl Iterator<Item = &'a Arc<MemTable<C>>> + use<'a, C> {
+        let start = match bounds.0 {
+            Bound::Unbounded => 0,
+            Bound::Included(key) | Bound::Excluded(key) => self.position(key),
+        };
+        let end = match bounds.1 {
+            Bound::Unbounded => self.extra.len(),
+            Bound::Included(key) | Bound::Excluded(key) => self.position(key),
+        };
+        (start..=end).map(|i| self.at(i))
     }
 
     fn parts(&self) -> impl DoubleEndedIterator<Item = &Arc<MemTable<C>>> {
@@ -433,19 +452,14 @@ impl<C, Cut> Tablet<C, Cut> {
     // Restrict the locks for short scans. The row iterator applies exact
     // inclusivity at either end, including an excluded partition boundary.
     pub fn read_active_range(&self, bounds: (Bound<&[u8]>, Bound<&[u8]>)) -> ActiveRead<'_, C> {
-        let start = match bounds.0 {
-            Bound::Unbounded => 0,
-            Bound::Included(key) | Bound::Excluded(key) => self.active.position(key),
-        };
-        let end = match bounds.1 {
-            Bound::Unbounded => self.active.extra.len(),
-            Bound::Included(key) | Bound::Excluded(key) => self.active.position(key),
-        };
-        ActiveRead(
-            (start..=end)
-                .map(|i| self.active.at(i).read().unwrap())
-                .collect(),
-        )
+        ActiveRead(self.active.parts_in(bounds).map(|m| m.read().unwrap()).collect())
+    }
+
+    /// Keep the same source order as read(), but lock only partitions
+    /// intersecting the scan. Each generation has its own split points.
+    pub fn read_range(&self, bounds: (Bound<&[u8]>, Bound<&[u8]>)) -> Read<'_, C> {
+        let generations = self.generations().chain(std::iter::once(&self.active));
+        Read::new(self.published.iter().chain(generations.flat_map(|g| g.parts_in(bounds))))
     }
 
     pub fn drain(&self) -> Option<Drain<C>> {
@@ -961,11 +975,36 @@ impl<C> ReclaimCursor<C> {
         &mut self,
         batch: &'a mut ReclaimBatch<C>,
         budget: std::num::NonZeroUsize,
-        mut visit: impl FnMut(&[u8], &mut C) -> (usize, bool),
+        visit: impl FnMut(&[u8], &mut C) -> (usize, bool),
     ) -> ReclaimGuard<'a, C> {
+        self.visit_with(batch, budget, visit, |index| Some(index.reclaim())).unwrap()
+    }
+
+    /// Do not queue an index writer while foreground readers may still be
+    /// acquiring multiple partitions. A busy index leaves the cursor unchanged.
+    pub fn try_visit<'a>(
+        &mut self,
+        batch: &'a mut ReclaimBatch<C>,
+        budget: std::num::NonZeroUsize,
+        visit: impl FnMut(&[u8], &mut C) -> (usize, bool),
+    ) -> Option<ReclaimGuard<'a, C>> {
+        self.visit_with(batch, budget, visit, |index| {
+            let rows = index.try_write()?;
+            index.assert_reclaimable();
+            Some(rows)
+        })
+    }
+
+    fn visit_with<'a>(
+        &mut self,
+        batch: &'a mut ReclaimBatch<C>,
+        budget: std::num::NonZeroUsize,
+        mut visit: impl FnMut(&[u8], &mut C) -> (usize, bool),
+        lock: impl FnOnce(&MemTable<C>) -> Option<RwLockWriteGuard<'_, Rows<C>>>,
+    ) -> Option<ReclaimGuard<'a, C>> {
         let source = self.sources.last().expect("reclaim cursor exhausted");
         let index = batch.source.insert(Arc::clone(&source.0));
-        let mut rows = index.reclaim();
+        let mut rows = lock(index)?;
         let mut empty = Vec::new();
         let mut remaining = budget.get();
         let len = rows.slots.len();
@@ -986,11 +1025,11 @@ impl<C> ReclaimCursor<C> {
             self.end = Some(end);
         }
         batch.emptied = empty.len() == len;
-        ReclaimGuard {
+        Some(ReclaimGuard {
             rows,
             empty,
             detached: &mut batch.detached,
-        }
+        })
     }
 }
 

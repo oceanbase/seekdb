@@ -1,0 +1,55 @@
+--disable_query_log
+--delimiter //
+CREATE FUNCTION local_precision(v numeric) RETURNS numeric LANGUAGE plpgsql AS $$
+DECLARE x numeric(4,2);
+BEGIN
+  x := v;
+  RETURN x;
+END $$//
+CREATE FUNCTION local_index(v int) RETURNS int LANGUAGE plpgsql AS $$
+DECLARE a int4[] := ARRAY[v, v + 1];
+BEGIN
+  a[1 + v % 2] := v * 3;
+  RETURN a[1] * 10 + a[2];
+END $$//
+CREATE FUNCTION local_bad_index(v int) RETURNS int LANGUAGE plpgsql AS $$
+DECLARE a int[];
+BEGIN
+  a[1 / v > 0] := v;
+  RETURN v;
+END $$//
+--delimiter ;
+SELECT i, coalesce(local_precision(nullif(i, 0) * 1.005), -1) AS rounded,
+       local_index(i + 2) AS item
+  FROM generate_series(-2, 2) AS g(i) ORDER BY i;
+-- A cached declaration still rounds before checking the precision.
+--error 22003
+SELECT sum(local_precision(i + 0.995)) FROM generate_series(97, 99) AS g(i);
+-- Reject the boolean subscript before evaluating the division.
+--error 42804
+SELECT local_bad_index(0);
+SELECT local_precision(1.499) AS recovered, local_index(0) AS fresh;
+DROP FUNCTION local_precision(numeric), local_index(int), local_bad_index(int);
+
+CREATE SCHEMA frame_hidden;
+CREATE DOMAIN frame_hidden.int4 AS pg_catalog.int4 CHECK (VALUE < 5);
+--delimiter //
+CREATE FUNCTION frame_named(v int) RETURNS int LANGUAGE plpgsql AS $$
+DECLARE x int4;
+BEGIN
+  x := v;
+  RETURN x;
+END $$//
+--delimiter ;
+SELECT sum(frame_named(i)) AS plain FROM generate_series(5, 7) AS g(i);
+BEGIN;
+--error 23514
+SELECT public.frame_named(i + 6),
+       set_config('search_path', 'frame_hidden,pg_catalog,public', true),
+       public.frame_named(i + 6)
+  FROM generate_series(1, 2) AS g(i);
+ROLLBACK;
+SELECT sum(frame_named(i)) AS restored FROM generate_series(5, 7) AS g(i);
+DROP FUNCTION frame_named(int);
+DROP DOMAIN frame_hidden.int4;
+DROP SCHEMA frame_hidden;

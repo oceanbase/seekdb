@@ -23,7 +23,7 @@ impl ExecutionControl for ExecControl<'_> {
     }
 
     fn check(&self) -> Result<(), FunctionError> {
-        (*self).check().map_err(FunctionError::Interrupted)
+        ExecControl::check(self).map_err(FunctionError::Interrupted)
     }
 }
 
@@ -78,7 +78,7 @@ impl<'a> ExecControl<'a> {
 
     /// Allow a child execution to combine its own stop signal with the
     /// parent's cancellation probe without changing deadline semantics.
-    pub fn probe_cancelled(self, now: Instant) -> bool {
+    pub fn probe_cancelled(&self, now: Instant) -> bool {
         self.probe.is_some_and(|probe| probe(now))
     }
 
@@ -86,7 +86,8 @@ impl<'a> ExecControl<'a> {
         self.deadline.map(|(deadline, _)| deadline)
     }
 
-    pub fn check(self) -> Result<(), ExecutionInterruption> {
+    #[inline]
+    fn check_signals(&self) -> Result<(), ExecutionInterruption> {
         if self
             .disconnected
             .is_some_and(|flag| flag.load(Ordering::Acquire))
@@ -99,6 +100,11 @@ impl<'a> ExecControl<'a> {
         {
             return Err(ExecutionInterruption::Cancelled);
         }
+        Ok(())
+    }
+
+    pub fn check(&self) -> Result<(), ExecutionInterruption> {
+        self.check_signals()?;
         if self.probe.is_some() || self.deadline.is_some() {
             let now = Instant::now();
             if self.probe_cancelled(now) {
@@ -109,5 +115,24 @@ impl<'a> ExecControl<'a> {
             }
         }
         Ok(())
+    }
+}
+
+/// One local execution may share a polling interval across short operations.
+/// Use only with a periodic frontend probe, never a worker stop condition.
+/// Cancellation flags and active deadlines are checked on every call.
+#[derive(Default)]
+pub struct InterruptPoll(std::cell::Cell<usize>);
+
+impl InterruptPoll {
+    #[inline]
+    pub fn check(&self, control: &ExecControl<'_>) -> Result<(), ExecutionInterruption> {
+        let tick = self.0.get();
+        self.0.set(tick.wrapping_add(1));
+        if control.deadline.is_some() || tick.is_multiple_of(crate::EvalContext::CHECK_INTERVAL) {
+            control.check()
+        } else {
+            control.check_signals()
+        }
     }
 }

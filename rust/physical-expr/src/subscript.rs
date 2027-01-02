@@ -14,7 +14,49 @@
 
 use crate::{Error, postgres};
 use sql_types::postgres::{Array, ArrayAxis, ArrayDimension, ArraySubscripts, Oid};
+use sql_types::SqlType;
 use values::ScalarValue;
+
+/// Resolve the storage and index format once, before evaluating any keys.
+pub(super) enum Subscript {
+    Json,
+    Array { storage: Oid, spec: ArraySubscripts },
+}
+
+impl Subscript {
+    pub(super) fn bind(
+        source: &SqlType,
+        result: &SqlType,
+        spec: ArraySubscripts,
+        keys: usize,
+    ) -> Result<Self, Error> {
+        let source = source.base_type();
+        if source.oid() == Oid::JSONB {
+            return (keys == 1).then_some(Self::Json).ok_or(Error::InvalidProgram);
+        }
+        let storage = if source.record_element().is_some() {
+            result.base_type().builtin().and_then(Oid::array_type).unwrap_or(Oid::TEXT_ARRAY)
+        } else {
+            source.oid()
+        };
+        Ok(Self::Array { storage, spec })
+    }
+
+    pub(super) fn read(&self, value: &ScalarValue, keys: &[ScalarValue]) -> Result<ScalarValue, Error> {
+        match self {
+            Self::Json => crate::json_subscript::read(value, &keys[0]),
+            Self::Array { storage, spec } => {
+                let mut indices = [0; 2 * Array::MAX_DIMENSIONS];
+                let indices = indices.get_mut(..keys.len()).ok_or(Error::InvalidProgram)?;
+                for (index, key) in indices.iter_mut().zip(keys) {
+                    let Some(n) = key.as_i64()? else { return Ok(ScalarValue::NULL) };
+                    *index = n;
+                }
+                read(value, *storage, spec, indices)
+            }
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Span {
@@ -153,7 +195,7 @@ pub(super) fn read(
         });
     }
     if !spec.is_slice() && keys.len() == 1 {
-        return postgres::array_access(ty, value, &ScalarValue::bigint(keys[0]), false);
+        return postgres::array_item(ty, value, &ScalarValue::bigint(keys[0]));
     }
     let array = decode(value, ty)?;
     let dims = &array.dimensions;

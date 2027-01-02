@@ -120,7 +120,7 @@ impl Resolver<'_, '_> {
                     }
                 };
                 Ok(Key {
-                    date_style: self.date_style,
+                    date_style: self.date_style(),
                     name,
                     wrap,
                     whole_row,

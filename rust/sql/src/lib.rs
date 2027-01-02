@@ -72,6 +72,7 @@ pub struct RowStore {
     languages: LanguageRegistry,
     engine: std::sync::Arc<engine::DatabaseStore>,
     cache: std::sync::Arc<::catalog::Cache>,
+    literal_reads: std::sync::Arc<session::literal_reads::Templates>,
     directory: std::sync::Arc<::catalog::Directory>,
     backends: std::sync::Arc<system_view::Backends>,
     active_workers: std::sync::Arc<std::sync::atomic::AtomicUsize>,
@@ -84,6 +85,7 @@ pub use instance::RowDirectory;
 pub const DEFAULT_DATABASE: &str = ::catalog::DEFAULT_DATABASE;
 
 impl RowStore {
+    #[inline]
     fn catalog(&self) -> error::Result<::catalog::DatabaseCatalog<'_>> {
         if let Some(connection) = &self.connection {
             return Ok(connection

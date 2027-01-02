@@ -88,15 +88,6 @@ pub(super) fn compare_rows(
             if order.is_eq() { continue; }
             return Ok(if key.descending { order.reverse() } else { order });
         }
-        if declaration.oid() == Oid::RECORD_ARRAY {
-            if let (Some(x), Some(y)) = (a.record_array_types(), b.record_array_types()) {
-                let order = physical_expr::record::array_order((a, x), (b, y))?;
-                if order.is_eq() {
-                    continue;
-                }
-                return Ok(if key.descending { order.reverse() } else { order });
-            }
-        }
         let order = compare_key(a.view(declaration)?, b.view(declaration)?, key, declaration)?;
         if !order.is_eq() {
             return Ok(order);

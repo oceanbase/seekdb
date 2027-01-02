@@ -1,0 +1,9 @@
+i	mixed	nullable	initial_found
+1	-7	2	-1
+2	-12	4	-2
+3	-1	NULL	-3
+4	2	8	-4
+narrow_ok	domain_ok
+5	3
+rebound
+33

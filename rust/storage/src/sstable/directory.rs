@@ -19,7 +19,10 @@ use crate::sstable::{index::Entry, macro_block, Result};
 
 use std::sync::{Arc, RwLock};
 
-pub(super) const INDEX_BUDGET: usize = 4 << 20;
+// Per file, charged on admission. Allow the working set to grow without
+// increasing the amount an immutable view can pin until retirement.
+pub(super) const INDEX_BUDGET: usize = 16 << 20;
+pub(super) const RESIDENT_BUDGET: usize = 2 << 20;
 
 // The owning index already pins the block. Share its budget for immutable
 // directories, leaving at least half the file budget available for eviction.
@@ -72,10 +75,12 @@ impl Slot {
 struct Child {
     key: std::ops::Range<u32>,
     span: VerifiedSpan,
-    filter: std::ops::Range<u32>,
 }
 
 struct Entries {
+    prefix_len: usize,
+    // The first four bytes after the common prefix, in fence order.
+    heads: Vec<u32>,
     keys: Vec<u8>,
     children: Vec<Child>,
 }
@@ -87,43 +92,72 @@ pub(super) struct Directory {
 }
 
 impl Entries {
-    fn key(&self, child: &Child) -> &[u8] {
-        &self.keys[child.key.start as usize..child.key.end as usize]
+    fn head(bytes: &[u8]) -> u32 {
+        if let Some(word) = bytes.first_chunk() {
+            return u32::from_be_bytes(*word);
+        }
+        let mut word = [0; 4];
+        word[..bytes.len()].copy_from_slice(bytes);
+        u32::from_be_bytes(word)
+    }
+
+    fn bound(&self, key: &[u8], upper: bool) -> usize {
+        use std::cmp::Ordering;
+        let prefix = &self.keys[..self.prefix_len];
+        match prefix.cmp(&key[..key.len().min(prefix.len())]) {
+            Ordering::Greater => return 0,
+            Ordering::Less => return self.children.len(),
+            Ordering::Equal => {}
+        }
+        // Search the small contiguous array first. Padding and truncation
+        // preserve order, but ties always need the full suffix comparison.
+        let key = &key[self.prefix_len..];
+        let head = Self::head(key);
+        let first = self.heads.partition_point(|&v| v < head);
+        if self.heads.get(first) != Some(&head) {
+            return first;
+        }
+        let count = self.heads[first..].partition_point(|&v| v == head);
+        first + self.children[first..first + count].partition_point(|child| {
+            let fence = &self.keys[child.key.start as usize..child.key.end as usize];
+            if upper { fence <= key } else { fence < key }
+        })
     }
 
     fn read(&self, reader: &SpanReader, lo: &[u8], probe: Probe<'_>) -> Result<Read> {
-        let first = self.children.partition_point(|child| self.key(child) < lo);
+        let first = self.bound(lo, false);
         if first == self.children.len() {
             return Ok(Read::Done);
         }
-        let end = match probe {
-            Probe::First(point, visit) => {
-                let filter = &self.children[first].filter;
-                if point.is_some_and(|row| {
-                    !super::bloom::may_contain(
-                        &self.keys[filter.start as usize..filter.end as usize],
-                        row,
-                    )
-                }) {
-                    return Ok(Read::Done);
-                }
-                if point.is_some() {
-                    visit_point(reader, &self.children[first].span, visit)?;
-                    return Ok(Read::Done);
-                }
-                first + 1
-            }
+        let (end, point, visit) = match probe {
+            Probe::First(point, visit) => (first + 1, point, Some(visit)),
             // Include the following child when a repeated physical key spans a fence.
-            Probe::Through(hi) => {
-                let last = self.children.partition_point(|child| self.key(child) <= hi);
-                (last + 1).min(self.children.len())
+            Probe::Through { hi, point } => {
+                let last = self.bound(hi, true);
+                ((last + 1).min(self.children.len()), point, None)
             }
         };
+        // One child's filter cannot rule out versions in another child.
+        if let Some(row) = point.filter(|_| end == first + 1) {
+            let child = &self.children[first];
+            // Each filter immediately follows its fence and ends at the
+            // next fence. An empty range denotes an unfiltered child.
+            let next = self.children.get(first + 1)
+                .map_or(self.keys.len(), |next| next.key.start as usize);
+            let bits = &self.keys[child.key.end as usize..next];
+            if !super::bloom::may_contain(bits, row) {
+                return Ok(Read::Done);
+            }
+            if let Some(visit) = visit {
+                visit_point(reader, &child.span, |block| visit(first, block))?;
+                return Ok(Read::Done);
+            }
+        }
         if first == 0 && end == self.children.len() {
             return Ok(Read::Whole);
         }
         let spans = self.children[first..end].iter().map(|child| &child.span);
-        Ok(Read::Children(reader.read_spans(spans)?))
+        Ok(Read::Children { first, spans: reader.read_spans(spans)? })
     }
 }
 
@@ -154,13 +188,19 @@ fn visit_point(
 }
 
 pub(super) enum Probe<'a> {
-    First(Option<&'a [u8]>, &'a mut dyn FnMut(&Reader<'_>) -> Result<()>),
-    Through(&'a [u8]),
+    First(
+        Option<&'a [u8]>,
+        &'a mut dyn FnMut(usize, &Reader<'_>) -> Result<()>,
+    ),
+    Through {
+        hi: &'a [u8],
+        point: Option<&'a [u8]>,
+    },
 }
 
 pub(super) enum Read {
     Whole,
-    Children(crate::io::SpanBatch),
+    Children { first: usize, spans: crate::io::SpanBatch },
     // Point probes consume their only candidate while the cache pin is live.
     Done,
 }
@@ -175,27 +215,43 @@ pub(super) fn read(item: &Entry<'_>, lo: &[u8], probe: Probe<'_>) -> Result<Read
     let Some(suffix) = reader.read_suffix()? else {
         return Ok(Read::Whole);
     };
-    let mut keys = Vec::new();
-    let mut children = Vec::new();
+    // The checked suffix bounds all key and filter bytes in this directory.
+    let mut fences = Vec::new();
+    let mut bytes = 0;
     macro_block::directory(
         &suffix,
         item.object.reference().length.get() as usize,
         |key, span, filter| {
-            let start = keys.len() as u32;
-            keys.extend_from_slice(key);
-            let end = keys.len() as u32;
-            keys.extend_from_slice(filter);
-            children.push(Child {
-                key: start..end,
-                filter: end..keys.len() as u32,
-                span,
-            });
+            bytes += key.len() + filter.len();
+            fences.push((key, span, filter));
         },
     )?;
-    children.shrink_to_fit();
-    keys.shrink_to_fit();
-    let entries = Entries { keys, children };
+    // The validated fences are sorted. Their extremes determine the
+    // prefix shared by every key, including keys with multiple versions.
+    let prefix = match (fences.first(), fences.last()) {
+        (Some((first, ..)), Some((last, ..))) => {
+            let len = first.iter().zip(*last).take_while(|(a, b)| a == b).count();
+            &first[..len]
+        }
+        _ => &[][..],
+    };
+    let prefix_len = prefix.len();
+    let mut keys = Vec::with_capacity(bytes - prefix_len * fences.len() + prefix_len);
+    keys.extend_from_slice(prefix);
+    let mut children = Vec::with_capacity(fences.len());
+    let mut heads = Vec::with_capacity(fences.len());
+    for (key, span, filter) in fences {
+        let suffix = &key[prefix_len..];
+        heads.push(Entries::head(suffix));
+        let start = keys.len() as u32;
+        keys.extend_from_slice(suffix);
+        let end = keys.len() as u32;
+        keys.extend_from_slice(filter);
+        children.push(Child { key: start..end, span });
+    }
+    let entries = Entries { prefix_len, heads, keys, children };
     let bytes = size_of::<Directory>()
+        + entries.heads.capacity() * size_of::<u32>()
         + entries.keys.capacity()
         + entries.children.capacity() * size_of::<Child>();
     // A failed reservation cannot make subsequent probes read the whole macroblock.
@@ -203,9 +259,9 @@ pub(super) fn read(item: &Entry<'_>, lo: &[u8], probe: Probe<'_>) -> Result<Read
     let cost = bytes + size_of::<Slot>() + 2 * size_of::<usize>();
     // Publish only verified data. If another reader won the race, dropping
     // the unused directory returns its budget and block lease.
-    // Reserve the next quarter for index pages shared by many directories.
+    // Leave half the resident allowance for shared index pages.
     if item.directory.get().is_none() {
-        if let Some(charge) = reader.object.charge_index(cost, INDEX_BUDGET, INDEX_BUDGET / 4) {
+        if let Some(charge) = reader.object.charge_index(cost, INDEX_BUDGET, RESIDENT_BUDGET / 2) {
             let dir = Directory {
                 entries,
                 reader,

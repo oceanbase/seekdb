@@ -28,7 +28,7 @@ pub(super) struct Expansion {
 struct SetTarget {
     slot: usize,
     rows: SetRows,
-    fields: Option<Vec<sql_types::SqlType>>,
+    fields: Option<std::sync::Arc<[sql_types::SqlType]>>,
 }
 
 impl Expansion {
@@ -72,13 +72,12 @@ impl Expansion {
         let mut row = vec![ScalarValue::NULL; targets.len()];
         let mut produced = false;
         for SetTarget { slot, rows, fields } in &mut self.sets {
-            if let Some(mut item) = rows.next().transpose()? {
+            if let Some(item) = rows.next().transpose()? {
                 row[*slot] = if let Some(fields) = fields {
-                    if fields.len() != item.len() { return Err(Error::InvalidRow); }
-                    physical_expr::record::construct(item, fields)?
+                    if fields.len() != item.as_slice().len() { return Err(Error::InvalidRow); }
+                    physical_expr::record::construct(item.into_values(), fields)?
                 } else {
-                    if item.len() != 1 { return Err(Error::InvalidRow); }
-                    item.pop().unwrap()
+                    item.into_scalar().ok_or(Error::InvalidRow)?
                 };
                 produced = true;
             }

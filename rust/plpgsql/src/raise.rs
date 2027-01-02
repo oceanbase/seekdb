@@ -16,7 +16,7 @@ mod conditions;
 
 use super::compile::{Expression, Scope, Statement};
 
-use super::{Datum, Execution, Oid};
+use super::{Datum, Execution};
 use crate::syntax::{BlockExpr, RaiseField as Field, RaiseLevel, RaiseOption, RaiseSource};
 use sql_types::query::Span;
 use sql_error::{Diagnostic, Severity, SqlState};
@@ -56,6 +56,20 @@ pub(super) struct Raise {
 }
 
 impl Raise {
+    pub(super) fn heap_bytes(&self) -> usize {
+        let source = match &self.source {
+            Source::Format { parts, arguments } => {
+                parts.capacity() * size_of::<String>() + parts.iter().map(String::capacity).sum::<usize>()
+                    + arguments.capacity() * size_of::<Expression>()
+                    + arguments.iter().map(Expression::heap_bytes).sum::<usize>()
+            }
+            Source::Condition { name, .. } => name.capacity(),
+            Source::Using => 0,
+        };
+        source + self.options.capacity() * size_of::<(Field, Expression)>()
+            + self.options.iter().map(|(_, e)| e.heap_bytes()).sum::<usize>()
+    }
+
     pub(super) fn compile(
         level: RaiseLevel,
         source: RaiseSource,
@@ -161,15 +175,7 @@ impl Execution<'_> {
         ) {
             return Ok(());
         }
-        let value = self
-            .evaluate(condition, scope)?
-            .cast(self.host.types(), Oid::BOOL)?;
-        if value
-            .scalar()?
-            .as_i64()
-            .map_err(|_| sql_error::invalid_row())?
-            == Some(1)
-        {
+        if self.evaluate_boolean(condition, scope)? {
             return Ok(());
         }
         let message = match message.map(|expr| self.evaluate(expr, scope)).transpose()? {

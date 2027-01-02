@@ -117,6 +117,16 @@ impl<'a> FlatBlock<'a> {
     }
 
     pub fn new(bytes: &'a [u8]) -> Result<Self> {
+        let block = Self::open_layout(bytes)?;
+        for row in 0..block.row_count() {
+            block.open_row::<true>(row)?.validate_cells()?;
+        }
+        Ok(block)
+    }
+
+    // Only the layout is checked here. Callers must visit every row and cell
+    // before making the block available to random-access readers.
+    fn open_layout(bytes: &'a [u8]) -> Result<Self> {
         let header = validate_flat_header(bytes, read_record_header(bytes)?)?;
         header.check_expanded_record(bytes)?;
         let layout = FlatLayout {
@@ -131,20 +141,31 @@ impl<'a> FlatBlock<'a> {
             hash_index::validate(trailer, header.row_count)?;
         }
         let block = Self::from_pinned_layout(bytes, layout);
-        block.validate_rows()?;
-        Ok(block)
-    }
-
-    fn validate_rows(&self) -> Result<()> {
-        if self.row_offset(0)? != 0
-            || self.row_offset(self.row_count())? != self.row_data.len()
+        if block.row_offset(0)? != 0
+            || block.row_offset(block.row_count())? != block.row_data.len()
         {
             return Err(Error::InvalidData);
         }
-        for row in 0..self.row_count() {
-            self.open_row::<true>(row)?.validate_cells()?;
+        Ok(block)
+    }
+
+    // A full projection validates every serialized cell, including sparse
+    // clusters. Keep the visitor's output private until all rows succeed.
+    pub(in crate::sstable) fn read_index<const N: usize, E: From<Error>>(
+        bytes: &'a [u8],
+        mut visit: impl FnMut([Cell<'a>; N]) -> core::result::Result<(), E>,
+    ) -> core::result::Result<Self, E> {
+        let block = Self::open_layout(bytes)?;
+        if block.row_count() == 0 || block.column_count() != N {
+            return Err(Error::InvalidData.into());
         }
-        Ok(())
+        for row in 0..block.row_count() {
+            let mut cells = [Cell::Nop; N];
+            let mut dest = cells.iter_mut();
+            block.open_row::<true>(row)?.project_cells(0..N, |cell| *dest.next().unwrap() = cell)?;
+            visit(cells)?;
+        }
+        Ok(block)
     }
 
     pub fn row_count(&self) -> usize {
@@ -189,14 +210,6 @@ impl<'a> FlatBlock<'a> {
 
     pub(in crate::sstable) fn row(&self, row: usize) -> Result<FlatRow<'a>> {
         self.open_row::<false>(row)
-    }
-
-    // A fixed-width projection opens each row and column cluster only once.
-    pub(in crate::sstable) fn cells<const N: usize>(&self, row: usize) -> Result<[Cell<'a>; N]> {
-        let mut cells = [Cell::Nop; N];
-        let mut dest = cells.iter_mut();
-        self.row(row)?.project_cells(0..N, |cell| *dest.next().unwrap() = cell)?;
-        Ok(cells)
     }
 
     pub fn row_info(&self, row: usize) -> Result<FlatRowInfo> {

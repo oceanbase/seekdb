@@ -172,7 +172,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     }
     let result_type = expr.result_type().clone();
     items.push(Item::Compute {
-        expr: workspace.bind_output(expr, items.len()),
+        expr: workspace.bind_projection(expr, items.len(), &result_type),
         result_type: result_type.clone(),
     });
     let mut layout = plan.output.columns().to_vec();

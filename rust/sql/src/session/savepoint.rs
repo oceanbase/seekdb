@@ -57,7 +57,11 @@ impl SavepointCommand<'_> {
 
 impl Session {
     pub(super) fn discard_plans(&mut self) {
-        self.point_reads = Default::default();
+        self.plans.clear();
+        let unnamed = self.unnamed_statement.upgrade();
+        for statement in self.statements.values().flatten().chain(&unnamed) {
+            statement.metadata.discard_read();
+        }
         *self.routine_records.get_mut() = Default::default();
         // DISCARD PLANS survives a rollback, including a second rollback to the same name.
         for scope in &mut self.savepoints {

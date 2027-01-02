@@ -928,7 +928,7 @@ impl<'m, S> Prepared<'m, S> {
                         let mut values = Vec::new();
                         let mut working = memory.reserve();
                         for row in open(&mut working)? {
-                            let row = row?;
+                            let row = row?.into_values();
                             retained
                                 .reserve_slot(&mut values)
                                 .map_err(|_| physical_expr::Error::SpillMemory)?;
@@ -942,7 +942,7 @@ impl<'m, S> Prepared<'m, S> {
                             .map_err(|_| physical_expr::Error::InvalidRow)?;
                     }
                     let rows = cache.get().ok_or(physical_expr::Error::InvalidRow)?.0.clone();
-                    Ok(Box::new((0..rows.len()).map(move |i| Ok(rows[i].clone()))))
+                    Ok(Box::new((0..rows.len()).map(move |i| Ok(rows[i].clone().into()))))
                 })?;
                 Ok(Rows::Generated(layout, rows, None, reserved))
             }
@@ -961,7 +961,7 @@ pub(super) enum Rows<'a, C> {
     Scan(C),
     Matches(&'a RowLayout, std::slice::Iter<'a, Entry>),
     Union(&'a RowLayout, Vec<&'a [Entry]>),
-    Generated(&'a RowLayout, physical_expr::SetRows, Option<Vec<ScalarValue>>, Reservation),
+    Generated(&'a RowLayout, physical_expr::SetRows, Option<physical_expr::SetRow>, Reservation),
     Saved(&'a RowLayout, std::slice::Iter<'a, Vec<ScalarValue>>),
 }
 
@@ -984,8 +984,8 @@ impl<C: Cursor> Cursor for Rows<'_, C> where C::Error: From<physical_expr::Error
             }
             Self::Scan(cursor) => Ok(cursor.advance()?.map(Item::Scan)),
             Self::Generated(layout, rows, current, _reservation) => {
-                *current = rows.next().transpose()?;
-                Ok(current.as_ref().map(|row| Item::Saved(layout, row)))
+                *current = super::next_function_row(rows)?;
+                Ok(current.as_ref().map(|row| Item::Saved(layout, row.as_slice())))
             }
             Self::Saved(layout, rows) => Ok(rows.next().map(|row| Item::Saved(layout, row))),
         }

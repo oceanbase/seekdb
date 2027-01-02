@@ -704,6 +704,19 @@ fn bounded_reads_preserve_snapshot_versions_and_range_edges_after_reopen() {
     for (snapshot, version) in [(&held, 37), (&db.snapshot(None).unwrap(), 95)] {
         let view = db.read(id, snapshot, None).unwrap();
         for reverse in [false, true] {
+            // Equal inclusive bounds must seek the snapshot, even when the
+            // latest version of this key lives in an earlier microblock.
+            let mut point = view.scan(ScanRange {
+                lower: Bound::Included(b"k"),
+                upper: Bound::Included(b"k"),
+                reverse,
+                limit: 2,
+            }).unwrap();
+            let (key, row) = point.next().unwrap().unwrap();
+            assert_eq!(key, b"k");
+            assert_eq!(&*row.value, values[version]);
+            assert!(point.next().is_none());
+
             let mut expected = [
                 (keys[1022].as_slice(), 1022),
                 (keys[1023].as_slice(), 1023),
@@ -3319,4 +3332,69 @@ fn block_sample_ranges_cover_a_flushed_interval_once_in_key_order() {
         next = end;
     }
     assert_eq!(next, keys[240]);
+}
+
+#[test]
+fn retained_redo_does_not_force_a_new_flush_for_every_write() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    let busy = create(&db);
+    let interval = Duration::from_secs(120);
+    db.set_resident_pressure(NonZeroUsize::MAX);
+    // A private tablet retains its redo across checkpoints. Grow the
+    // durable log past the writeback threshold with committed changes.
+    let pending = begin(&db);
+    let private = db.stage_create_tablet(&pending).unwrap().id();
+    db.write(&pending, private, Mutation::put(b"k", &vec![7; 256 * 1024])).unwrap();
+    let payload = vec![3; 5 << 20];
+    for _ in 0..7 {
+        put(&db, id, &payload);
+    }
+    db.maintain_with_interval(0, interval).unwrap();
+    let covered = test_support::flush_coverage(&db, id).unwrap();
+    let next = put(&db, id, b"small");
+    db.maintain_with_interval(0, interval).unwrap();
+    assert_eq!(test_support::flush_coverage(&db, id), Some(covered));
+    assert_eq!(latest(&db, id).unwrap(), b"small");
+    db.maintain_with_interval(0, Duration::ZERO).unwrap();
+    assert!(test_support::flush_coverage(&db, id).unwrap() >= next);
+    for _ in 0..7 {
+        put(&db, id, &payload);
+    }
+    let final_version = put(&db, id, b"final");
+    // New WAL growth must still trigger a pass while a different tablet flushes.
+    test_support::maintain_during_flush(&db, busy, interval);
+    assert!(test_support::flush_coverage(&db, id).unwrap() >= final_version);
+    db.abort(&pending).unwrap();
+    drop(db);
+    assert_eq!(latest(&open(dir.path(), false), id).unwrap(), b"final");
+}
+
+#[test]
+fn pressure_coalesces_outstanding_flushes_but_does_not_block_timed_passes() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let busy = create(&db);
+    let id = create(&db);
+    let interval = Duration::from_secs(600);
+    let initial = put(&db, id, b"initial");
+    db.maintain_with_interval(0, interval).unwrap();
+    assert_eq!(test_support::flush_coverage(&db, id), Some(initial));
+
+    db.set_resident_pressure(NonZeroUsize::new(4096).unwrap());
+    put(&db, busy, b"work");
+    let first = put(&db, id, &[1; 8192]);
+    test_support::maintain_during_flush(&db, busy, interval);
+    assert_eq!(test_support::flush_coverage(&db, id), Some(initial));
+    db.maintain_with_interval(0, interval).unwrap();
+    assert_eq!(test_support::flush_coverage(&db, id), Some(first));
+
+    put(&db, busy, b"more");
+    let second = put(&db, id, &[2; 8192]);
+    test_support::maintain_during_flush(&db, busy, Duration::ZERO);
+    assert_eq!(test_support::flush_coverage(&db, id), Some(second));
+    drop(db);
+    let db = open(dir.path(), false);
+    assert_eq!(latest(&db, id).unwrap(), vec![2; 8192]);
 }

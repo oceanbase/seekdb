@@ -55,10 +55,13 @@ pub(in crate::session) fn initialize(
     calls: &Calls<'_>,
 ) -> error::Result<()> {
     let (plan, params) = match execution {
-        ReadExecution::Ordinary(plan, params) | ReadExecution::Prepared(plan, params, _) => {
-            (plan, params)
+        ReadExecution::Ordinary(plan, params) => (plan, params),
+        // Generic reads never retain a plan that needs a transaction. Only
+        // an execution-owned plan can embed the current argument values.
+        ReadExecution::Prepared(plan, params, _) if plan.requires_transaction => {
+            (Arc::get_mut(plan).ok_or_else(sql_error::invalid_row)?, params)
         }
-        ReadExecution::Point(..) => return Ok(()),
+        ReadExecution::Prepared(..) | ReadExecution::Point(..) => return Ok(()),
     };
     if params.is_empty() || !plan.requires_transaction {
         return Ok(());

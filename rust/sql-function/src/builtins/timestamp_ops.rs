@@ -21,6 +21,30 @@ use sql_types::{
 };
 use values::{ScalarValue, Temporal, TimestampTimeZone};
 
+pub fn statement_timestamp(
+    services: &dyn crate::ExecutionServices,
+    timestamp: i64,
+    utc: bool,
+    precision: sql_types::FractionalSecondsPrecision,
+) -> Result<ScalarValue, Error> {
+    let offset = if utc {
+        0
+    } else {
+        services
+            .time_zone()
+            .map(|zone| zone.offset_at_utc(timestamp.div_euclid(1_000_000)))
+            .transpose()?
+            .unwrap_or(0)
+    };
+    let micros = timestamp
+        .checked_add(i64::from(offset) * 1_000_000)
+        .ok_or(Error::TemporalFieldOverflow)?;
+    timestamp::from_unix(micros)
+        .and_then(|n| timestamp::round(n, i32::from(precision.digits())))
+        .map(ScalarValue::bigint)
+        .ok_or(Error::TemporalFieldOverflow)
+}
+
 fn overflow(message: &'static str) -> Error {
     Error::Function(Box::new(Diagnostic::error(
         SqlState::DATETIME_FIELD_OVERFLOW,
@@ -195,7 +219,7 @@ pub fn timestamp_series(
         let next = super::extended::shift_timestamp(&value, &step, false, zone.as_deref());
         Some(next.and_then(|n| {
             current = n.as_i64()?.ok_or(Error::TypeMismatch)?;
-            Ok(vec![value])
+            Ok(crate::SetRow::Scalar(value))
         }))
     })))
 }

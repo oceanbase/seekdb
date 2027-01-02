@@ -192,13 +192,7 @@ pub struct SortKey {
 pub struct BoundSortKey<'a> {
     pub key: SortKey,
     pub declaration: &'a SqlType,
-    comparison: BoundComparison,
-}
-
-enum BoundComparison {
-    Signed,
-    Text(charset::TextCollation),
-    General,
+    comparison: sql_function::ordering::ScalarOrder,
 }
 
 impl BoundSortKey<'_> {
@@ -209,13 +203,8 @@ impl BoundSortKey<'_> {
         &self,
         left: &ScalarValue,
         right: &ScalarValue,
-    ) -> Result<Option<std::cmp::Ordering>, values::Error> {
-        Ok(match self.comparison {
-            BoundComparison::Signed => left.as_i64()?.zip(right.as_i64()?).map(|(a, b)| a.cmp(&b)),
-            BoundComparison::Text(rule) => left.as_bytes()?.zip(right.as_bytes()?)
-                .map(|(a, b)| rule.compare(a, b)),
-            BoundComparison::General => None,
-        })
+    ) -> Result<Option<std::cmp::Ordering>, sql_function::FunctionError> {
+        self.comparison.simple_order(left, right)
     }
 }
 
@@ -227,13 +216,11 @@ impl SortKey {
         keys.iter()
             .map(|&key| {
                 let column = layout.column(key.slot.0).ok_or(physical_expr::Error::MissingInput)?;
-                use sql_types::{query::SortComparison, Oid};
                 let declaration = &column.sql_type;
-                let comparison = match (key.comparison, declaration.builtin()) {
-                    (SortComparison::Default, Some(Oid::INT2 | Oid::INT4 | Oid::INT8)) => BoundComparison::Signed,
-                    (SortComparison::Default, Some(Oid::TEXT | Oid::VARCHAR)) => declaration.text_collation()
-                        .map_or(BoundComparison::General, BoundComparison::Text),
-                    _ => BoundComparison::General,
+                let comparison = if key.comparison == sql_types::query::SortComparison::Default {
+                    sql_function::ordering::ScalarOrder::bind(declaration)
+                } else {
+                    sql_function::ordering::ScalarOrder::General
                 };
                 Ok(BoundSortKey { key, declaration, comparison })
             })
@@ -562,7 +549,7 @@ impl Projection {
         let mut layout = WorkspaceLayout::default();
         let items = items.into_iter().enumerate().map(|(slot, item)| match item {
             ProjectionItem::Compute { expr, result_type } => ProjectionItem::Compute {
-                expr: layout.bind_output(expr, slot),
+                expr: layout.bind_projection(expr, slot, &result_type),
                 result_type,
             },
             other => other,
@@ -612,7 +599,7 @@ impl Projection {
                         ProjectionItem::Forward(slot)
                     }
                     physical_expr::PhysicalExprKind::Constant(value) => {
-                        validate_projection_result(value, expr.result_type(), result_type)?;
+                        expr.validate_constant(value, result_type)?;
                         ProjectionItem::Constant(value.clone())
                     }
                     _ => ProjectionItem::Compute { expr, result_type: result_type.clone() },
@@ -623,36 +610,23 @@ impl Projection {
     }
 }
 
-pub fn validate_projection_result(
-    value: &ScalarValue,
-    source: &SqlType,
-    target: &SqlType,
-) -> Result<(), physical_expr::Error> {
-    // Aliases and size modifiers can share a payload within a SQL family.
-    // A different family or comparison rule needs an explicit expression.
-    if !value.is_null() && source != target {
-        let same_family = (source.is_integer() && target.is_integer())
-            || (source.is_decimal() && target.is_decimal())
-            || (source.is_binary_string() && target.is_binary_string())
-            || source.text_collation().is_some_and(|c| target.text_collation() == Some(c));
-        if !same_family {
-            return Err(physical_expr::Error::TypeMismatch);
-        }
-    }
-    value.validate_type(target)?;
-    Ok(())
-}
-
 pub struct PhysicalPlan<T, I> {
     pub root: Operator<T, I>,
     pub output: RowLayout,
 }
 
 impl<T, I> PhysicalPlan<T, I> {
-    /// Only read ahead on a streaming range scan. A limit, point lookup,
-    /// ordered diagnostic stage or blocking operator keeps control of pulls.
-    pub fn streaming_scan(&self) -> Option<&T> {
+    /// Return the scan whose input width bounds a batch of results.
+    /// A final sort consumes all rows before emitting any. DISTINCT can
+    /// only shrink that output. Leave limits and prefix sorts demand driven.
+    pub fn batch_scan(&self) -> Option<&T> {
         let mut node = &self.root;
+        if let Operator::Distinct { input, .. } = node {
+            node = input;
+        }
+        if let Operator::Sort { input, presorted: 0, .. } = node {
+            node = input;
+        }
         loop {
             match node {
                 Operator::Scan {
@@ -1339,6 +1313,15 @@ pub fn scan_slots<T, I>(mut node: &crate::Operator<T, I>) -> Option<Vec<usize>> 
 pub fn integer_slot_comparison(
     expr: &PhysicalExpr,
 ) -> Option<(sql_types::postgres::Comparison, InputSlot, InputSlot)> {
+    let (comparison, left, right) = integer_comparison(expr)?;
+    Some((comparison, left.input_slot()?, right.input_slot()?))
+}
+
+// Recognize the same strict built-in comparison whether binding selected
+// a native comparison node or a regular SQL operator call.
+fn integer_comparison(
+    expr: &PhysicalExpr,
+) -> Option<(sql_types::postgres::Comparison, &PhysicalExpr, &PhysicalExpr)> {
     use sql_types::{postgres::{Comparison, routines::Volatility}, Oid};
     let (comparison, left, right) = match expr.kind() {
         PhysicalExprKind::NativeCompare(op, _, left, right) => (*op, left, right),
@@ -1353,15 +1336,16 @@ pub fn integer_slot_comparison(
     if comparison == Comparison::NullSafeEq || !integer(left) || !integer(right) {
         return None;
     }
-    Some((comparison, left.input_slot()?, right.input_slot()?))
+    Some((comparison, left, right))
 }
 
 pub fn simple_predicate(expr: &PhysicalExpr) -> bool {
     use PhysicalExprKind::*;
-    let operand = |e: &PhysicalExpr| matches!(e.kind(), Input(_) | Constant(_));
+    let operand = |e: &PhysicalExpr| matches!(e.kind(), Input(_) | Constant(_) | Parameter { .. });
     match expr.kind() {
         Input(_) | Constant(_) => true,
         NativeCompare(_, _, l, r) => operand(l) && operand(r),
+        Call { .. } => integer_comparison(expr).is_some_and(|(_, l, r)| operand(l) && operand(r)),
         IsNull(e) | IsNotNull(e) => operand(e),
         Truth(e) | Not(e) => simple_predicate(e),
         And(args) | Or(args) => args.iter().all(|arg| simple_predicate(arg)),

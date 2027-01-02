@@ -640,3 +640,25 @@ fn a_waiting_full_batch_cannot_be_bypassed_by_smaller_writes() {
         assert!(rx.recv_timeout(Duration::from_secs(3)).unwrap() > last);
     });
 }
+
+#[test]
+fn a_single_record_above_the_batch_limit_replays_before_following_requests() {
+    let dir = tempdir().unwrap();
+    let log = Stream::create(dir.path(), BaseInfo::ORIGIN, 0).unwrap();
+    let large = vec![42; wal::MAX_APPEND_BATCH_BYTES + 1];
+    let first = log.submit_durable(&large, 1).unwrap();
+    let next = log.submit_durable(b"following", 2).unwrap();
+    let next = next.wait().unwrap();
+    let first = first.wait().unwrap();
+    assert!(first.lsn < next.lsn);
+    drop(log);
+
+    let log = Stream::open(dir.path()).unwrap();
+    let mut cursor = log.cursor(0, false);
+    for (lsn, payload) in [(first.lsn, large.as_slice()), (next.lsn, b"following")] {
+        assert_eq!(cursor.next(u64::MAX), Ok(Next::Entry));
+        assert_eq!(cursor.lsn(), lsn);
+        assert_eq!(cursor.payload(), payload);
+    }
+    assert_eq!(cursor.next(u64::MAX), Ok(Next::End));
+}

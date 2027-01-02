@@ -48,7 +48,7 @@ pub struct PhysicalRow<V = u64> {
 }
 
 mod rows;
-pub use rows::{Projection, RowBatch, RowWriter, Rows, VersionRows};
+pub use rows::{Projection, RowBatch, RowScratch, RowStream, RowWriter, Rows, VersionRows};
 
 // A row index repeats the escaped end key inside both the microblock and its
 // macroblock. An exceptional wide key can span several physical blocks.
@@ -122,6 +122,7 @@ pub struct Sstable {
     transactions: BTreeMap<TxId, u64>,
     high: u64,
     retirement: OnceLock<std::sync::Arc<()>>,
+    first_prefix: OnceLock<Box<[u8]>>,
     macros: Index,
     overflow: Vec<BlockObject>,
     layout: Option<std::sync::Arc<storage_row::Layout>>,
@@ -330,6 +331,7 @@ impl<'a> Writer<'a> {
             history: self.history,
             transactions: self.transactions,
             retirement: OnceLock::new(),
+            first_prefix: OnceLock::new(),
             macros,
             overflow: self.overflow,
         }))
@@ -493,6 +495,7 @@ impl Sstable {
                 history,
                 transactions,
                 retirement: OnceLock::new(),
+                first_prefix: OnceLock::new(),
                 inline: Some(start..start + index.len()),
                 macros,
                 overflow: Vec::new(),
@@ -527,6 +530,7 @@ impl Sstable {
             history,
             transactions,
             retirement: OnceLock::new(),
+            first_prefix: OnceLock::new(),
             inline: None,
             macros,
             overflow,

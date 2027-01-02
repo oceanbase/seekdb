@@ -119,7 +119,6 @@ macro_rules! child_visitors {
                         visit(left)?;
                         visit(right)
                     }
-                    Self::Like { operands, .. } => operands.$iter().try_for_each(visit),
                     Self::Logical { operands, .. } => operands.$iter().try_for_each(visit),
                     Self::Between { subject, lower, upper, .. } => {
                         visit(subject)?;

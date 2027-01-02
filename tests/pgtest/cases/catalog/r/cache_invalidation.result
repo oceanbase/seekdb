@@ -22,3 +22,21 @@ id	fresh
 4	99
 id
 9
+widened
+22
+own_change
+5
+before_commit
+22
+after_commit
+5
+new_default
+7
+after_drop
+22
+after_rollback
+7
+remaining
+22
+independent
+92

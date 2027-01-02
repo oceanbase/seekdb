@@ -59,6 +59,7 @@ impl Cursors for Invocation<'_, '_> {
         retain_layout: bool,
         receive: Option<&mut dyn FnMut(&[Column], Option<Row>, u64) -> error::Result<()>>,
     ) -> error::Result<u64> {
+        self.invalidate_expressions();
         if !self.session.portals.contains(name) {
             let env = self.environment();
             let (columns, values, n) = self.session.fetch_sql_cursor(

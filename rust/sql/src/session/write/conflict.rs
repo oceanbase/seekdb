@@ -25,13 +25,22 @@ use values::ScalarValue;
 fn implies(given: &query::Expr, required: &query::Expr) -> bool {
     use query::{Comparison::*, Expr, LogicalOperator, Predicate};
     if given == required { return true; }
-    let (Expr::Predicate(lhs), Expr::Predicate(rhs)) = (given, required) else { return false };
-    if let Predicate::Logical { operator: LogicalOperator::And, operands } = &**rhs {
+    // A boolean expression can be a function call or a column. Split
+    // conjunctions before restricting range inference to comparisons.
+    fn conjuncts(expr: &Expr) -> Option<&[Expr]> {
+        let Expr::Predicate(predicate) = expr else { return None };
+        match &**predicate {
+            Predicate::Logical { operator: LogicalOperator::And, operands } => Some(operands),
+            _ => None,
+        }
+    }
+    if let Some(operands) = conjuncts(required) {
         return operands.iter().all(|p| implies(given, p));
     }
-    if let Predicate::Logical { operator: LogicalOperator::And, operands } = &**lhs {
+    if let Some(operands) = conjuncts(given) {
         return operands.iter().any(|p| implies(p, required));
     }
+    let (Expr::Predicate(lhs), Expr::Predicate(rhs)) = (given, required) else { return false };
     fn bound(p: &Predicate) -> Option<(&Expr, query::Comparison, i64)> {
         let Predicate::Compare { left, right, operator, .. } = p else { return None };
         if !left.try_return_type()?.is_signed_integer() || !right.try_return_type()?.is_signed_integer() {

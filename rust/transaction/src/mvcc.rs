@@ -23,7 +23,7 @@ use std::{
         Deref, DerefMut,
     },
     sync::{
-        Arc, Mutex, MutexGuard, TryLockError,
+        Arc, Mutex, MutexGuard, RwLock, TryLockError,
         atomic::{AtomicUsize, Ordering},
     },
 };
@@ -453,6 +453,7 @@ impl Rows {
         &self, tablet: TabletId, key: &[u8], owner: TxId, after: u64, matches: impl Fn(bool) -> bool,
     ) -> bool {
         let Some(table) = self.tablets.get(&tablet) else { return false };
+        let table = &table.generations;
         let rows = table.read_key(key);
         for chain in rows.lookup(key) {
             if chain.lock().unwrap().iter().rev().any(|version| {
@@ -466,7 +467,7 @@ impl Rows {
     }
 
     pub(crate) fn frozen_count(&self, tablet: TabletId) -> usize {
-        self.tablets.get(&tablet).map_or(0, Tablet::frozen_count)
+        self.tablets.get(&tablet).map_or(0, |t| t.generations.frozen_count())
     }
 }
 
@@ -490,17 +491,32 @@ impl FreezeCut {
 
 #[derive(Default)]
 pub(crate) struct Rows {
-    // State serializes directory changes with WAL cuts and visibility.
+    // Publication serializes directory changes with WAL cuts and visibility.
     // Each generation still owns its index latch and in-flight write pins.
-    tablets: BTreeMap<TabletId, Tablet<VersionChain, FreezeCut>>,
+    tablets: BTreeMap<TabletId, ResidentTablet>,
     pub(crate) retained_bytes: Arc<AtomicUsize>,
     reclaim_pass: Option<ReclaimPass>,
-    committed_reclaim_remaining: BTreeMap<TabletId, ReclaimCursor>,
+}
+
+// A pass belongs to this incarnation of the tablet. Pruning its last
+// generation drops the cursor too, even if the same ID is populated again.
+#[derive(Default)]
+struct ResidentTablet {
+    generations: Tablet<VersionChain, FreezeCut>,
+    reclaim: Option<Box<ReclaimCursor>>,
+}
+
+impl ResidentTablet {
+    fn pending(&self, root: crate::TabletPublication) -> bool {
+        self.reclaim.as_ref().is_some_and(|pass| {
+            pass.root == root && !pass.cursor.read().unwrap().is_done()
+        })
+    }
 }
 
 type RowKey = (TabletId, Arc<[u8]>);
 
-/// Detached under State. Release logical rows outside State and keep the
+/// Detached under Publication. Release logical rows outside Publication and keep the
 /// memory charge with each partition until its last reference is gone.
 /// No version is unlinked individually on the normal committed flush path.
 pub(crate) struct RetiredTables {
@@ -533,7 +549,9 @@ impl RetiredTables {
 
 struct ReclaimCursor {
     root: crate::TabletPublication,
-    cursor: memtable::ReclaimCursor<VersionChain>,
+    // Only tablets with an unfinished pass need this latch. Writer and
+    // export admission hold it shared until their generation pins are live.
+    cursor: RwLock<memtable::ReclaimCursor<VersionChain>>,
 }
 
 struct ReclaimPass {
@@ -851,7 +869,7 @@ impl LockedChains<'_> {
         };
         let older: SmallVec<[_; 2]> = reservation.frozen.iter().map(|m| m.read().unwrap()).collect();
         let mut stale = false;
-        // Validate every distinct key before granting any. State excludes
+        // Validate every distinct key before granting any. Publication excludes
         // rotations and decisions, active row latches exclude competing grants.
         for (key, active) in rows.iter() {
             let history = History::lock(older.iter().filter_map(|part| part.get(key)));
@@ -959,11 +977,12 @@ impl LockedChains<'_> {
 
 impl Rows {
     pub(crate) fn drain_writers(&self, inputs: &[(TabletId, u64)]) -> Vec<memtable::Drain<VersionChain>> {
-        inputs.iter().filter_map(|(id, _)| self.tablets.get(id)?.drain()).collect()
+        inputs.iter().filter_map(|(id, _)| self.tablets.get(id)?.generations.drain()).collect()
     }
 
     pub(crate) fn freeze(&mut self, tablet: TabletId, cut: impl FnOnce() -> FreezeCut) -> Result<Option<TabletExport>> {
         let Some(table) = self.tablets.get_mut(&tablet) else { return Ok(None) };
+        let table = &mut table.generations;
         let cursor = table.freeze(cut).map_err(|_| Error::Wal(wal::Error::ApplyPending))?;
         Ok(cursor.map(|cursor| TabletExport { cursor, pending: None }))
     }
@@ -979,7 +998,7 @@ impl Rows {
     pub(crate) fn blocker(
         &self, tablet: TabletId, key: &[u8], tx: TxId, mode: RowLockMode,
     ) -> Option<TxId> {
-        let rows = self.tablets.get(&tablet)?.read_key(key);
+        let rows = self.tablets.get(&tablet)?.generations.read_key(key);
         for chain in rows.lookup(key) {
             let row = chain.lock().unwrap();
             if let Some(owner) = row.conflict(tx, mode).or_else(|| writer_blocker(row.iter().rev(), tx, mode)) {
@@ -993,6 +1012,7 @@ impl Rows {
         &self, tablet: TabletId, range: &ScanRange<'_>, tx: TxId, snapshot: u64,
     ) -> Result<Option<TxId>> {
         if let Some(rows) = self.tablets.get(&tablet) {
+            let rows = &rows.generations;
             for (_, versions) in rows.read().range((range.lower, range.upper), false) {
                 for versions in versions.into_iter().rev() {
                     let row = versions.lock().unwrap();
@@ -1013,6 +1033,7 @@ impl Rows {
 
     pub(crate) fn update_tablet(&mut self, tablet: TabletId, update: memtable::AdmissionUpdate<'_, VersionChain>) {
         if let Some(table) = self.tablets.get_mut(&tablet) {
+            let table = &mut table.generations;
             table.apply_admission_update(update);
         }
     }
@@ -1063,6 +1084,8 @@ impl Rows {
         &self, tablet: TabletId, plan: &mut ReservationPlan<'a>,
     ) -> std::result::Result<Reservation<'a>, Arc<TabletIndex>> {
         let table = &self.tablets[&tablet];
+        let _admission = table.reclaim.as_ref().map(|pass| pass.cursor.read().unwrap());
+        let table = &table.generations;
         let (active, pin, key_bytes) = plan.reserve(table)?;
         let mutations = plan.mutations;
         // Deduplication applies only to slots. Every mutation adds a version.
@@ -1076,7 +1099,7 @@ impl Rows {
     }
 
     fn reserve_version(&self, tablet: TabletId, key: &[u8], bytes: usize, likely_new: bool) -> VersionChain {
-        let (chain, inserted) = self.tablets[&tablet].write_active().reserve(key, likely_new);
+        let (chain, inserted) = self.tablets[&tablet].generations.write_active().reserve(key, likely_new);
         let charge = if inserted { bytes + resident_key_bytes(key) } else { bytes };
         self.retained_bytes.fetch_add(charge, Ordering::Relaxed);
         chain
@@ -1084,7 +1107,7 @@ impl Rows {
 
     pub(crate) fn cancel_reservation(&mut self, tablet: TabletId, row: &Mutation<'_>) {
         self.retained_bytes.fetch_sub(reserved_bytes(row), Ordering::Relaxed);
-        let Some(mut rows) = self.tablets.get(&tablet).map(|r| r.write_active()) else { return };
+        let Some(mut rows) = self.tablets.get(&tablet).map(|r| r.generations.write_active()) else { return };
         if rows.get(row.key()).is_some_and(|chain| chain.lock().unwrap().vacant()) {
             rows.remove(row.key());
             self.retained_bytes.fetch_sub(resident_key_bytes(row.key()), Ordering::Relaxed);
@@ -1102,7 +1125,7 @@ impl Rows {
         first: u64,
         mutations: &[Mutation<'_>],
     ) {
-        let mut rows = self.tablets[&tablet].write_active();
+        let mut rows = self.tablets[&tablet].generations.write_active();
         for mutation in mutations {
             if let Some(chain) = rows.get(mutation.key()) {
                 let mut versions = chain.lock().unwrap();
@@ -1138,7 +1161,7 @@ impl Rows {
             Some(pass) => (Some(pass.after), pass.through),
             None => {
                 let Some((tablet, key)) = tablets.iter().rev().find_map(|(&tablet, rows)| {
-                    rows.sources().filter_map(|m| m.read().unwrap().last_key().cloned()).max().map(|key| (tablet, key))
+                    rows.generations.sources().filter_map(|m| m.read().unwrap().last_key().cloned()).max().map(|key| (tablet, key))
                 }) else {
                     return Vec::new();
                 };
@@ -1155,6 +1178,7 @@ impl Rows {
         let mut candidates = Vec::new();
         let mut examined = 0;
         'tablets: for (&tablet, rows) in tablets.range((tablet_start, Included(through.0))) {
+            let rows = &rows.generations;
             // Native retirement detaches all generations after checkpoint selection.
             if rows.writing() || rows.pinned()
                 || (whole_tablet_gc && retired.get(&tablet).is_some_and(|&v| v <= retired_floor))
@@ -1197,6 +1221,7 @@ impl Rows {
         let mut reclaimed = Vec::new();
         for (tablet, key) in candidates {
             let table = tablets.get_mut(&tablet).unwrap();
+            let table = &mut table.generations;
             let retired = retired.get(&tablet).is_some_and(|&version| version <= retired_floor);
             for source in table.sources_for(&key) {
                 let mut rows = source.reclaim();
@@ -1221,29 +1246,28 @@ impl Rows {
         reclaimed
     }
 
-    /// Detach all generations under State. Release their versions outside the lock.
+    /// Detach all generations under Publication. Release their versions outside the lock.
     pub(crate) fn detach_retired(&mut self, tablet: TabletId) -> Option<RetiredTables> {
         let tablets = &mut self.tablets;
-        if tablets.get(&tablet).is_some_and(|table| table.pinned() || table.writing()) {
+        if tablets.get(&tablet).is_some_and(|table| table.generations.pinned() || table.generations.writing()) {
             return None;
         }
-        self.committed_reclaim_remaining.remove(&tablet);
         let detached = tablets.remove(&tablet)
-            .map(|table| table.sources().cloned().collect())
+            .map(|table| table.generations.sources().cloned().collect())
             .unwrap_or_default();
         Some(RetiredTables { tables: detached, bytes: self.retained_bytes.clone() })
     }
 
     pub(crate) fn has_pending_committed_reclaim(&self, root: crate::TabletPublication) -> bool {
-        self.committed_reclaim_remaining.get(&root.tablet).is_some_and(|pass| pass.root == root)
+        self.tablets.get(&root.tablet).is_some_and(|tablet| tablet.pending(root))
     }
 
     pub(crate) fn export_pinned(&self, tablet: TabletId) -> bool {
-        self.tablets.get(&tablet).is_some_and(Tablet::pinned)
+        self.tablets.get(&tablet).is_some_and(|t| t.generations.pinned())
     }
 
     pub(crate) fn writing(&self, tablet: TabletId) -> bool {
-        self.tablets.get(&tablet).is_some_and(Tablet::writing)
+        self.tablets.get(&tablet).is_some_and(|t| t.generations.writing())
     }
 
     pub(crate) fn release_published_images(
@@ -1255,6 +1279,7 @@ impl Rows {
     ) -> Vec<ResidentImage> {
         let after = resume_after.take();
         let Some(table) = self.tablets.get_mut(&tablet) else { return Vec::new() };
+        let table = &mut table.generations;
         let mut images = Vec::new();
         let mut prefixes = Vec::new();
         {
@@ -1316,7 +1341,8 @@ impl Rows {
         }
         let tablets = &mut self.tablets;
         let table = tablets.get_mut(&root.tablet)?;
-        self.committed_reclaim_remaining.remove(&root.tablet);
+        table.reclaim = None;
+        let table = &mut table.generations;
         let detached = table.detach_frozen(|cut| cut.covered_by(through));
         if detached.is_empty() { return None; }
         if table.prune() { tablets.remove(&root.tablet); }
@@ -1325,7 +1351,7 @@ impl Rows {
 
     pub(crate) fn forget_empty_tablet(&mut self, tablet: TabletId) {
         let tablets = &mut self.tablets;
-        if tablets.get_mut(&tablet).is_some_and(Tablet::prune) { tablets.remove(&tablet); }
+        if tablets.get_mut(&tablet).is_some_and(|t| t.generations.prune()) { tablets.remove(&tablet); }
     }
 
     pub(crate) fn reclaim_versions<'a>(
@@ -1337,16 +1363,55 @@ impl Rows {
             // No visible part of this interval can be reclaimed yet.
             return CommittedReclaim::protected(if self.contains_tablet(tablet) { target } else { 0 });
         }
-        if !self.has_pending_committed_reclaim(installed) {
-            self.committed_reclaim_remaining.remove(&tablet);
-            let Some(table) = self.tablets.get(&tablet) else { return CommittedReclaim::default() };
-            let Some(cursor) = table.reclaim_cursor() else { return CommittedReclaim::protected(target) };
-            self.committed_reclaim_remaining.insert(tablet, ReclaimCursor { root: installed, cursor });
+        let Some(table) = self.tablets.get_mut(&tablet) else { return CommittedReclaim::default() };
+        if !table.pending(installed) {
+            table.reclaim = None;
+            let Some(cursor) = table.generations.reclaim_cursor() else { return CommittedReclaim::protected(target) };
+            table.reclaim = Some(Box::new(ReclaimCursor { root: installed, cursor: RwLock::new(cursor) }));
         }
+        let pass = table.reclaim.as_mut().unwrap();
+        let cursor = pass.cursor.get_mut().unwrap();
+        let result = Self::visit_versions(cursor, batch, installed, through, version_budget, &self.retained_bytes, true).unwrap();
+        if cursor.is_done() {
+            table.reclaim = None;
+        }
+        result
+    }
+
+    /// Continue an already published pass without changing the tablet directory.
+    /// The caller has verified that the entire interval can be read from storage.
+    pub(crate) fn resume_covered<'a>(
+        &self, batch: &'a mut memtable::ReclaimBatch<VersionChain>,
+        root: crate::TabletPublication, budget: NonZeroUsize,
+    ) -> Option<(CommittedReclaim<'a>, bool)> {
+        let table = self.tablets.get(&root.tablet)?;
+        let pass = table.reclaim.as_ref()?;
+        if pass.root != root { return None; }
+        let mut cursor = pass.cursor.write().unwrap();
+        if cursor.is_done() || table.generations.writing() || table.generations.pinned() {
+            return None;
+        }
+        let mut result = Self::visit_versions(&mut cursor, batch, root, root.through, budget, &self.retained_bytes, false)?;
+        // Unlink the slots before allowing a new writer or export to pin them.
+        drop(result._guard.take());
+        Some((result, !cursor.is_done()))
+    }
+
+    pub(crate) fn retire_completed_pass(&mut self, tablet: TabletId) {
+        if let Some(table) = self.tablets.get_mut(&tablet) {
+            table.reclaim.take_if(|pass| pass.cursor.get_mut().unwrap().is_done());
+        }
+    }
+
+    fn visit_versions<'a>(
+        cursor: &mut memtable::ReclaimCursor<VersionChain>,
+        batch: &'a mut memtable::ReclaimBatch<VersionChain>,
+        installed: crate::TabletPublication, through: u64, version_budget: NonZeroUsize,
+        retained_bytes: &AtomicUsize, exclusive: bool,
+    ) -> Option<CommittedReclaim<'a>> {
         let mut result = CommittedReclaim::default();
-        let pass = self.committed_reclaim_remaining.get_mut(&tablet).unwrap();
         let mut released_bytes = 0;
-        result._guard = Some(pass.cursor.visit(batch, version_budget, |key, chain| {
+        let visit = |key: &[u8], chain: &mut VersionChain| {
             let CommittedReclaim { protected_through, discarded_through, images, .. } = &mut result;
             let mut remove = |row: &Version| {
                 if let Some(version) =
@@ -1383,13 +1448,15 @@ impl Rows {
                 released_bytes += resident_key_bytes(key);
             }
             (work, chain.vacant())
-        }));
-        if pass.cursor.is_done() {
-            self.committed_reclaim_remaining.remove(&tablet);
-        }
+        };
+        result._guard = Some(if exclusive {
+            cursor.visit(batch, version_budget, visit)
+        } else {
+            cursor.try_visit(batch, version_budget, visit)?
+        });
         released_bytes += result.images.iter().map(version_bytes).sum::<usize>();
-        self.retained_bytes.fetch_sub(released_bytes, Ordering::Relaxed);
-        result
+        retained_bytes.fetch_sub(released_bytes, Ordering::Relaxed);
+        Some(result)
     }
 
     pub(crate) fn unpublished_tablet_bytes(
@@ -1403,6 +1470,7 @@ impl Rows {
         let mut bytes = 0usize;
         let mut idle = false;
         if let Some(table) = self.tablets.get(&tablet) {
+            let table = &table.generations;
             idle = sample;
             for rows in table.sources() {
                 let rows = rows.read().unwrap();
@@ -1434,7 +1502,9 @@ impl Rows {
     }
 
     pub(crate) fn committed_export(&self, tablet: TabletId) -> Option<TabletExport> {
-        self.tablets.get(&tablet)?.pin().map(|cursor| TabletExport { cursor, pending: None })
+        let table = self.tablets.get(&tablet)?;
+        let _admission = table.reclaim.as_ref().map(|pass| pass.cursor.read().unwrap());
+        table.generations.pin().map(|cursor| TabletExport { cursor, pending: None })
     }
 
     pub(crate) fn freeze_tablet_rows(
@@ -1447,7 +1517,7 @@ impl Rows {
         sparse_history: bool,
         export_pending_deltas: bool,
     ) -> Result<TabletRowsExport> {
-        let Some(rows) = self.tablets.get(&tablet).map(Tablet::read) else {
+        let Some(rows) = self.tablets.get(&tablet).map(|t| t.generations.read()) else {
             return Ok(TabletRowsExport { rows: Vec::new(), logical_row_delta: Some(0) });
         };
         let mut export = TabletRowsExport { rows: Vec::new(), logical_row_delta: Some(0) };
@@ -1586,6 +1656,7 @@ impl Rows {
     ) -> Result<Vec<FrozenRow>> {
         let mut frozen = Vec::new();
         for (&tablet, rows) in self.tablets.iter() {
+            let rows = &rows.generations;
             if retired.get(&tablet).is_some_and(|&version| held_floor >= version) { continue; }
             for (key, versions) in rows.read().range((Unbounded, Unbounded), false) {
                 for row in History::lock(versions.into_iter()).iter() {
@@ -1641,6 +1712,7 @@ impl Rows {
         let Some(table) = self.tablets.get(&tablet) else {
             return Ok(empty());
         };
+        let table = &table.generations;
         let mut results = Vec::with_capacity(keys.len());
         let mut remaining = keys;
         while let Some((rows, count)) = table.read_key_prefix(remaining) {
@@ -1676,7 +1748,7 @@ impl Rows {
         &self, tablet: TabletId, view: ReadView, key: &[u8],
         project: impl FnOnce(Option<&ResidentImage>, VisibleVersion, Option<bool>) -> T,
     ) -> Option<T> {
-        let rows = self.tablets.get(&tablet)?.read_key(key);
+        let rows = self.tablets.get(&tablet)?.generations.read_key(key);
         for chain in rows.lookup(key) {
             let chain = chain.lock().unwrap();
             if let Some((row, version)) = visible_row(chain.iter().rev(), view) {
@@ -1688,7 +1760,7 @@ impl Rows {
     }
 
     pub(crate) fn point_view(&self, tablet: TabletId) -> Option<Arc<PointView>> {
-        self.tablets.get(&tablet)?.point_view()
+        self.tablets.get(&tablet)?.generations.point_view()
     }
 
     pub(crate) fn point_from_view(
@@ -1723,7 +1795,7 @@ impl Rows {
         mut version_budget: usize,
         include: impl Fn(VisibleVersion) -> bool,
     ) -> (usize, bool) {
-        let Some(rows) = self.tablets.get(&tablet).map(Tablet::read) else {
+        let Some(rows) = self.tablets.get(&tablet).map(|t| t.generations.read()) else {
             return (0, true);
         };
         let mut count = 0;
@@ -1746,6 +1818,7 @@ impl Rows {
         include: impl Fn(VisibleVersion) -> bool,
     ) -> Option<usize> {
         let Some(table) = self.tablets.get(&tablet) else { return Some(0) };
+        let table = &table.generations;
         if table.older().next().is_some() {
             // A key may have several slots. Never sample it with higher weight.
             let rows = table.read();
@@ -1811,6 +1884,7 @@ impl Rows {
         mut version_budget: usize,
     ) -> Result<i64> {
         let Some(table) = self.tablets.get(&tablet) else { return Ok(0) };
+        let table = &table.generations;
         let mut delta = 0;
         for (_, chains) in table.read().range((Unbounded, Unbounded), false) {
             let chain = History::lock(chains.into_iter());
@@ -1886,6 +1960,7 @@ impl Rows {
         let Some(table) = self.tablets.get(&tablet) else {
             return Ok(Vec::new());
         };
+        let table = &table.generations;
         let bounds = (range.lower, range.upper);
         if table.older().next().is_none() {
             let rows = table.read_active_range(bounds);
@@ -1898,7 +1973,7 @@ impl Rows {
                 .take(range.limit)
                 .collect();
         }
-        table.read().range(bounds, range.reverse)
+        table.read_range(bounds).range(bounds, range.reverse)
             .filter_map(|(key, chains)| {
                 Self::project_history(chains.into_iter().rev(), view, coverage,
                     |row, older, v| project(key, row, older, v)).transpose()

@@ -25,6 +25,38 @@ use std::fmt::Write;
 use values::Temporal;
 use values::{Decimal, DecimalError, OverflowPolicy, ScalarValue, ScalarValueView};
 
+/// A binary-compatible cast preserves the stored bits across SQL types.
+pub fn binary_cast(
+    value: ScalarValue,
+    input: &SqlType,
+    destination: &SqlType,
+) -> Result<ScalarValue, FunctionError> {
+    let source = input.base_type();
+    let target = destination.base_type().oid();
+    if value.is_null() || source.oid() == target {
+        return Ok(value);
+    }
+    match (value.view(source)?, target) {
+        (ScalarValueView::Signed { value, .. }, Oid::FLOAT4)
+            if source.oid() == Oid::INT4 =>
+        {
+            Ok(ScalarValue::float(f32::from_bits(value as u32)))
+        }
+        (ScalarValueView::Signed { value, .. }, Oid::FLOAT8)
+            if source.oid() == Oid::INT8 =>
+        {
+            Ok(ScalarValue::double(f64::from_bits(value as u64)))
+        }
+        (ScalarValueView::Float32 { value, .. }, Oid::INT4) => {
+            Ok(ScalarValue::integer(value.to_bits() as i32))
+        }
+        (ScalarValueView::Float64 { value, .. }, Oid::INT8) => {
+            Ok(ScalarValue::bigint(value.to_bits() as i64))
+        }
+        _ => Err(FunctionError::TypeMismatch),
+    }
+}
+
 pub fn cast_integer(
     target: IntegerWidth,
     value: ScalarValueView<'_>,
@@ -112,7 +144,7 @@ pub(super) fn numeric_overflow(ty: &SqlType) -> FunctionError {
     FunctionError::Function(Box::new(report))
 }
 
-fn decimal_operand(
+pub(crate) fn decimal_operand(
     value: ScalarValueView<'_>,
 ) -> Result<std::borrow::Cow<'_, Decimal>, FunctionError> {
     use std::borrow::Cow;
@@ -125,7 +157,7 @@ fn decimal_operand(
     }
 }
 
-pub(super) fn text(value: String) -> ScalarValue {
+pub(crate) fn text(value: String) -> ScalarValue {
     ScalarValue::text(value.into_bytes().into(), TextCollation::C).expect("Rust strings are UTF-8")
 }
 

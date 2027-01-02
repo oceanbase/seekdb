@@ -1,0 +1,6 @@
+regular
+PL/pgSQL function site_child(boolean) line 7 at GET DIAGNOSTICS | PL/pgSQL function site_parent(boolean) line 5 at assignment / PL/pgSQL function site_parent(boolean) line 9 at GET DIAGNOSTICS
+caught
+PL/pgSQL function site_child(boolean) line 5 at RAISE | PL/pgSQL function site_parent(boolean) line 5 at assignment / PL/pgSQL function site_parent(boolean) line 13 at GET DIAGNOSTICS
+fresh
+PL/pgSQL function site_child(boolean) line 7 at GET DIAGNOSTICS

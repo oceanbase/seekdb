@@ -168,3 +168,18 @@ pub fn read_during_retirement(
 pub fn hidden_id_footprint(db: &crate::DatabaseStore) -> (usize, usize) {
     db.hidden_id_footprint()
 }
+
+/// Hold a real flush completion in the worker mailbox until after the next
+/// dispatch. A spare slot remains available for independent publications.
+pub fn maintain_during_flush(
+    db: &std::sync::Arc<StorageEngine>,
+    tablet: TabletId,
+    interval: std::time::Duration,
+) {
+    use crate::pool::{Job, Pool};
+    let (wake, _worker) = std::sync::mpsc::sync_channel(1);
+    let mut pool = Pool::new(db.clone(), "writeback", wake);
+    let completed = pool.collect(2).unwrap();
+    pool.submit(Job::Flush([tablet].into())).unwrap();
+    db.maintenance.lock().unwrap().dispatch(db, 0, interval, &mut pool, completed).unwrap();
+}

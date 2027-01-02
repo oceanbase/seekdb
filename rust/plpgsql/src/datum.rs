@@ -164,6 +164,15 @@ impl Datum {
         }
     }
 
+    #[inline]
+    pub(crate) fn from_scalar(ty: Oid, value: ScalarValue) -> Self {
+        if value.is_null() {
+            Self::Null
+        } else {
+            Self::Scalar(ty, value)
+        }
+    }
+
     pub(crate) fn read(
         resolver: Resolver<'_>,
         ty: SqlType,
@@ -457,7 +466,8 @@ impl Datum {
             }
             return self.cast(resolver, target);
         };
-        Self::read(host.types(), target.sql_type(), result)
+        // SPI assignment above accepts only built-in scalar targets.
+        Ok(Self::from_scalar(target, result))
     }
 
     pub(crate) fn cast(self, resolver: Resolver<'_>, target: Oid) -> error::Result<Self> {
@@ -636,6 +646,7 @@ impl Datum {
         Ok(ScalarValue::binary(bytes))
     }
 
+    #[inline]
     pub(crate) fn scalar(&self) -> error::Result<ScalarValue> {
         match self {
             Self::Null => Ok(ScalarValue::NULL),

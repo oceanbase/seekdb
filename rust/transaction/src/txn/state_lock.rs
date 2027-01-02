@@ -14,20 +14,20 @@
 
 //! Transaction state has one authoritative image. Each reader touches a single
 //! shard of the lock, while writers exclude readers on all shards.
-use super::{Result, State};
+use super::{Result, Publication};
 use crossbeam_utils::sync::{ShardedLock, ShardedLockReadGuard, ShardedLockWriteGuard};
 use std::sync::{LockResult, Mutex};
 
-pub(crate) type StateRead<'a> = ShardedLockReadGuard<'a, State>;
-pub(crate) type StateWrite<'a> = ShardedLockWriteGuard<'a, State>;
+pub(crate) type StateRead<'a> = ShardedLockReadGuard<'a, Publication>;
+pub(crate) type StateWrite<'a> = ShardedLockWriteGuard<'a, Publication>;
 
 pub(crate) struct StateLock {
-    state: ShardedLock<State>,
+    state: ShardedLock<Publication>,
     writers: Mutex<()>,
 }
 
 impl StateLock {
-    pub(super) fn new(state: State) -> Self {
+    pub(super) fn new(state: Publication) -> Self {
         Self {
             state: ShardedLock::new(state),
             writers: Mutex::new(()),
@@ -48,7 +48,7 @@ impl StateLock {
     /// can change the checkpoint cut before we reacquire the read guard.
     pub(super) fn write_then_read<T>(
         &self,
-        update: impl FnOnce(&mut State) -> Result<T>,
+        update: impl FnOnce(&mut Publication) -> Result<T>,
     ) -> Result<(T, StateRead<'_>)> {
         let _turn = self.writers.lock().unwrap();
         let result = update(&mut self.state.write().unwrap())?;

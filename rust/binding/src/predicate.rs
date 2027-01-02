@@ -50,14 +50,6 @@ pub(crate) struct LogicalGroup {
 }
 
 pub(crate) trait BindPredicate: Sized {
-    fn like(
-        operands: [Expr; 2],
-        escape: Option<Expr>,
-        negated: bool,
-        binary_pattern: bool,
-        insensitive: bool,
-        context: BindingContext<'_>,
-    ) -> Option<Self>;
     fn null_test(
         operand: Expr, negated: bool, location: ColumnScope, scope: &Namespace<'_, '_>,
         sql_auto_is_null: bool, catalog: &dyn crate::BindingCatalog,
@@ -65,38 +57,6 @@ pub(crate) trait BindPredicate: Sized {
 }
 
 impl BindPredicate for Predicate {
-    fn like(
-        [subject, pattern]: [Expr; 2],
-        escape: Option<Expr>,
-        negated: bool,
-        binary_pattern: bool,
-        insensitive: bool,
-        context: BindingContext<'_>,
-    ) -> Option<Self> {
-        let literal = |bytes: &'static [u8]| {
-            crate::scalar::text_literal(bytes.into(), context.cast_default_collation, crate::LiteralForm::Text)
-        };
-        let escape = if let Some(escape) = escape {
-            escape
-        } else {
-            // Binary patterns in this mode require a replacement function.
-            let no_backslash_escapes = context.no_backslash_escapes && !context.catalog_types;
-            if no_backslash_escapes && binary_pattern {
-                return None;
-            }
-            literal(if no_backslash_escapes { b"" } else { b"\\" })?
-        };
-        if [&subject, &pattern, &escape].iter().any(|value| value.value_width() != 1) {
-            return None;
-        }
-        let predicate = Self::Like { operands: [subject, pattern, escape], insensitive };
-        Some(if negated {
-            Self::Not(Expr::Predicate(Box::new(predicate)))
-        } else {
-            predicate
-        })
-    }
-
     fn null_test(
         operand: Expr, negated: bool, location: ColumnScope, scope: &Namespace<'_, '_>,
         sql_auto_is_null: bool, catalog: &dyn crate::BindingCatalog,
@@ -192,7 +152,6 @@ pub(crate) enum PredicateInput<'sql> {
         operands: [OperandInput<'sql>; 2],
         escape: Option<OperandInput<'sql>>,
         negated: bool,
-        binary_pattern: bool,
         insensitive: bool,
         position: usize,
     },
@@ -219,7 +178,6 @@ impl<'sql> PredicateInput<'sql> {
                     None => None,
                 },
                 negated: like.negated,
-                binary_pattern: like.binary_pattern,
                 position: offset(node),
                 insensitive: like.insensitive,
             });
@@ -716,34 +674,21 @@ impl<'sql> PredicateInput<'sql> {
                     Predicate::membership(subject, values, comparison_type, operator, *negated)
                 }
             }
-            Self::Like { operands: [subject, pattern], escape, negated, binary_pattern, insensitive, .. } => {
+            Self::Like { operands: [subject, pattern], escape, negated, insensitive, .. } => {
                 let operands = [bind!(subject), bind!(pattern)];
                 let escape = match escape {
                     Some(escape) => Some(bind!(escape)),
                     None => None,
                 };
-                let (operands, escape) = if let Some(catalog) = parameters.builtins() {
-                    let symbol = match (*negated, *insensitive) {
-                        (false, false) => "~~",
-                        (true, false) => "!~~",
-                        (false, true) => "~~*",
-                        (true, true) => "!~~*",
-                    };
-                    let call = crate::overload::like_operator(catalog, symbol, operands, escape)?;
-                    // Index probes are valid only for the matching built-in operator.
-                    match call {
-                        Expr::Call { function: query::Function::Procedure(proc), operands, .. }
-                            if proc.operator.and_then(sql_types::postgres::builtins::procedure::operator)
-                                .is_some_and(|op| op.name.symbol() == symbol) => {
-                            let pair = operands.into_vec().try_into().map_err(|_| sql_error::unsupported())?;
-                            (pair, None)
-                        }
-                        other => return Ok(Some(Predicate::Truth(other))),
-                    }
-                } else {
-                    (operands, escape)
+                let Some(catalog) = parameters.builtins() else { return Ok(None) };
+                let symbol = match (*negated, *insensitive) {
+                    (false, false) => "~~",
+                    (true, false) => "!~~",
+                    (false, true) => "~~*",
+                    (true, true) => "!~~*",
                 };
-                return Ok(Predicate::like(operands, escape, *negated, *binary_pattern, *insensitive, context));
+                let call = crate::overload::like_operator(catalog, symbol, operands, escape)?;
+                return Ok(Some(Predicate::Truth(call)));
             }
             Self::Between([subject, lower, upper_input], negated, symmetric) => {
                 let mut subject = bind!(subject);

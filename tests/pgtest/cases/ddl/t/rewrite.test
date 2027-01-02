@@ -40,3 +40,33 @@ SELECT k,v FROM metrics ORDER BY k;
 INSERT INTO metrics VALUES(6,-1);
 SELECT k FROM metrics WHERE v=-1;
 DROP TABLE metrics;
+
+CREATE TABLE pattern_checks(
+  a text, b text, n smallint,
+  CHECK ((a !~~ 'a%') IS NULL OR n > 0),
+  CHECK ((b !~~* 'a%') IS NULL OR n > 0)
+);
+--error 23514
+INSERT INTO pattern_checks VALUES ('abc', NULL, 0);
+--error 23514
+INSERT INTO pattern_checks VALUES (NULL, 'ABC', 0);
+INSERT INTO pattern_checks VALUES (NULL, NULL, 0);
+ALTER TABLE pattern_checks ALTER COLUMN n TYPE int;
+--error 23514
+INSERT INTO pattern_checks VALUES ('abc', NULL, 0);
+--error 23514
+INSERT INTO pattern_checks VALUES (NULL, 'ABC', 0);
+ALTER TABLE pattern_checks ALTER COLUMN n TYPE bigint;
+--error 23514
+INSERT INTO pattern_checks VALUES ('abc', NULL, 0);
+--error 23514
+INSERT INTO pattern_checks VALUES (NULL, 'ABC', 0);
+INSERT INTO pattern_checks VALUES (NULL, NULL, 0), ('abc', 'ABC', 1);
+DROP TABLE pattern_checks;
+
+CREATE TABLE flag_check(b boolean, n int, CHECK ((NOT b) IS NULL OR n > 0));
+ALTER TABLE flag_check ALTER COLUMN n TYPE bigint;
+--error 23514
+INSERT INTO flag_check VALUES (true, 0);
+INSERT INTO flag_check VALUES (NULL, 0);
+DROP TABLE flag_check;

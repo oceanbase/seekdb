@@ -25,6 +25,7 @@ use ::sql_types::postgres::{
 /// Session-specific formatting for typed SQL constants in views and plans.
 pub trait ILiteralOutput {
     fn zone_at(&self, unix_seconds: i64) -> Option<(i32, String)>;
+    fn date_style(&self) -> DateStyle;
     fn interval_style(&self) -> &str;
     fn literal_output(&self, ty: Oid, typmod: i32, input: &str) -> Option<String>;
 }
@@ -35,7 +36,6 @@ pub trait ILiteralOutput {
 pub struct Resolver<'s, 'p> {
     reader: Reader<'s>,
     path: SearchPath<'p>,
-    date_style: DateStyle,
     literal_output: Option<&'s dyn ILiteralOutput>,
     // Used only while checking stored programs against a proposed ALTER.
     projected: Option<(Oid, &'s query::codec::RecordFields)>,
@@ -61,6 +61,7 @@ pub use routine::{BlockFunction, ProcedureCandidate};
 pub use namespace::{ResolvedRelation, ScanDefinition, ScanSource, SearchPath};
 
 impl<'a> DatabaseCatalog<'a> {
+    #[inline]
     pub fn with_cache(self, cache: &'a Cache) -> Self {
         Self {
             cache: Some(cache),
@@ -68,6 +69,7 @@ impl<'a> DatabaseCatalog<'a> {
         }
     }
 
+    #[inline]
     pub fn resolver<'s>(self, snapshot: &'s dyn View) -> Resolver<'s, 'static>
     where
         'a: 's,
@@ -77,11 +79,11 @@ impl<'a> DatabaseCatalog<'a> {
 }
 
 impl<'s> Reader<'s> {
+    #[inline]
     pub(crate) fn resolver(self) -> Resolver<'s, 'static> {
         Resolver {
             reader: self,
             path: SearchPath::empty(),
-            date_style: DateStyle::Iso,
             literal_output: None,
             projected: None,
         }

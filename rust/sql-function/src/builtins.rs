@@ -59,7 +59,7 @@ pub(crate) use geometry::*;
 pub(crate) mod numeric;
 mod arrays;
 pub(crate) use arrays::*;
-mod postgres;
+pub(crate) mod postgres;
 mod random;
 pub(crate) use random::{random, random_normal, setseed};
 pub(crate) mod like;
@@ -72,7 +72,7 @@ mod system;
 pub(crate) use postgres::*;
 
 pub(crate) use cast::convert;
-pub use comparison::record_image_order;
+pub use comparison::{compare_for_ordering, compare_promoted, record_image_order};
 pub(crate) use comparison::*;
 pub(crate) use float_math::float_math;
 pub(crate) use numeric::*;

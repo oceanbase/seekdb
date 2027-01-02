@@ -19,7 +19,7 @@ use wal::{BaseInfo, Next, Stream};
 use crate::{
     checkpoint::RedoStart,
     log::{self, Decoded},
-    txn::{Decision, Outcome, Reader, State},
+    txn::{Decision, Outcome, Reader, Publication},
     Checkpoint, EffectCommitError, Engine, Error, FrozenTabletRow, Result, Snapshot, StorageEffect, TabletId, TxId,
 };
 
@@ -125,8 +125,8 @@ impl Recovery {
         let recovery = Self::open_selected(wal, selected)?;
         {
             let mut state = recovery.reader.state.write().unwrap();
-            state.bootstrap_tablet = Some(bootstrap);
-            state.pages.attach(source, &state.transactions.records)?;
+            state.tablets.bootstrap_tablet = Some(bootstrap);
+            state.tablets.pages.attach(source, &state.transactions.records)?;
         }
         Ok(recovery)
     }
@@ -163,7 +163,7 @@ impl Recovery {
             }
             (position, state, redo_range)
         } else if bounds.retained_lsn == 0 {
-            (BaseInfo::ORIGIN, State::default(), None)
+            (BaseInfo::ORIGIN, Publication::default(), None)
         } else {
             return Err(Error::InvalidLog);
         };
@@ -184,7 +184,7 @@ impl Recovery {
                 Next::BlockedByReplayablePoint => return Err(Error::InvalidLog),
             }
         };
-        let awaiting_physical_coverage = !state.physical_dependencies.is_empty();
+        let awaiting_physical_coverage = !state.tablets.physical_dependencies.is_empty();
         Ok(Self {
             wal,
             reader: Reader::new(state),
@@ -206,29 +206,29 @@ impl Recovery {
 
     /// Tablets whose installed coverage must be validated before admitting reads or promotion.
     pub fn required_physical_tablets(&self) -> Vec<TabletId> {
-        self.reader.state.read().unwrap().physical_dependencies.keys().copied().collect()
+        self.reader.state.read().unwrap().tablets.physical_dependencies.keys().copied().collect()
     }
 
     /// IDs requiring eager root validation. With a paged checkpoint these
     /// are creations from replay. Previously selected tablets validate on pin.
     pub fn live_tablets(&self) -> Vec<TabletId> {
-        self.reader.state.read().unwrap().live_tablets.iter().copied().collect()
+        self.reader.state.read().unwrap().tablets.live_tablets.iter().copied().collect()
     }
 
     /// Rebuild the store's unmaterialized registrations from the selected
     /// topology. Paged checkpoints need not have faulted live pages in yet.
     pub fn checkpoint_tablets(&self) -> Result<Vec<TabletId>> {
         let state = self.reader.state.read().unwrap();
-        let mut ids = state.live_tablets.clone();
-        state.pages.collect_live(&mut ids)?;
+        let mut ids = state.tablets.live_tablets.clone();
+        state.tablets.pages.collect_live(&mut ids)?;
         // An old snapshot can still read a retired tablet until collection.
-        ids.extend(state.retired_tablets.keys().copied());
+        ids.extend(state.tablets.retired_tablets.keys().copied());
         Ok(ids.into_iter().collect())
     }
 
     pub fn requires_physical_root(&self, tablet: TabletId) -> Result<bool> {
         let state = self.reader.state.read().unwrap();
-        Ok(state.required_root(tablet)?.is_some())
+        Ok(state.tablets.required_root(tablet)?.is_some())
     }
 
     /// Verify coverage against the destination's durably installed tablet roots.
@@ -249,7 +249,7 @@ impl Recovery {
             return Err(Error::PhysicalMergeRequired);
         }
         let mut proofs = installed.iter();
-        for &required in state.physical_dependencies.values() {
+        for &required in state.tablets.physical_dependencies.values() {
             let proof = proofs.find(|root| root.tablet >= required.tablet);
             if !proof.is_some_and(|root| root.covers(required)) {
                 return Err(Error::PhysicalMergeRequired);
@@ -259,7 +259,7 @@ impl Recovery {
         // already been checked against this WAL by the storage owner.
         for &proof in installed {
             if proof.replay_lsn > self.replay_from && proof.from_exclusive == 0 {
-                let required = state.required_root(proof.tablet)?;
+                let required = state.tablets.required_root(proof.tablet)?;
                 if required.is_some_and(|old| !proof.covers(old)) {
                     return Err(Error::PhysicalMergeRequired);
                 }
@@ -276,8 +276,8 @@ impl Recovery {
     /// checkpoint without a retention floor can only certify its current view.
     pub fn enable_history_retention(&mut self) {
         let mut state = self.reader.state.write().unwrap();
-        if state.retained_history_floor.is_none() {
-            state.retained_history_floor = Some(if self.replay_from == 0 { 0 } else { state.latest_version });
+        if state.snapshots.retained_history_floor.is_none() {
+            state.snapshots.retained_history_floor = Some(if self.replay_from == 0 { 0 } else { state.latest_version });
         }
     }
 
@@ -375,7 +375,7 @@ impl Recovery {
             }
         }
         if let Decoded::RedoChunk(chunk) = event {
-            if id.0 > state.reserved_until {
+            if id.0 > state.transactions.reserved_until {
                 return Err(Error::InvalidLog);
             }
             if !checkpointed {
@@ -428,13 +428,13 @@ impl Recovery {
                 .transactions
                 .get(&id)
                 .map_or((0, Outcome::Active), |entry| (entry.part, entry.outcome()));
-            if id.0 > state.reserved_until
+            if id.0 > state.transactions.reserved_until
                 || last_part.checked_add(1) != Some(part)
                 || outcome != Outcome::Active
                 || scn <= state.latest_version
                 || effects.iter().any(|effect| {
                     matches!(effect.snapshot_retention(), Some(log::SnapshotRetention::HoldAt(_, version))
-                        if version.get() < state.checkpoint_read_floor || version.get() >= scn)
+                        if version.get() < state.checkpoints.read_floor || version.get() >= scn)
                 })
             {
                 return Err(Error::InvalidLog);
@@ -643,29 +643,29 @@ impl Recovery {
 
 /// Below transaction_from the selected topology already reflects all committed
 /// effects. An active writer may still publish its private root after the cut.
-fn needs_checkpoint_rows(state: &State, id: TxId, tablet: TabletId) -> Result<bool> {
+fn needs_checkpoint_rows(state: &Publication, id: TxId, tablet: TabletId) -> Result<bool> {
     let Some(entry) = state.transactions.get(&id) else { return Ok(false) };
-    if let Some(&retired) = state.retired_tablets.get(&tablet) {
-        return Ok(retired > state.checkpoint_read_floor && entry.outcome() != Outcome::Aborted);
+    if let Some(&retired) = state.tablets.retired_tablets.get(&tablet) {
+        return Ok(retired > state.checkpoints.read_floor && entry.outcome() != Outcome::Aborted);
     }
     match entry.outcome() {
         Outcome::Aborted => Ok(false),
         Outcome::Active => Ok(true),
-        Outcome::Committed { .. } => Ok(!state.requires_registration(tablet)
-            || state.live_tablets.contains(&tablet) || state.pages.contains_live(tablet)?),
+        Outcome::Committed { .. } => Ok(!state.tablets.requires_registration(tablet)
+            || state.tablets.live_tablets.contains(&tablet) || state.tablets.pages.contains_live(tablet)?),
     }
 }
 
-fn covered(state: &State, tablet: TabletId, start: RedoStart) -> Result<bool> {
-    Ok(state.required_root(tablet)?
+fn covered(state: &Publication, tablet: TabletId, start: RedoStart) -> Result<bool> {
+    Ok(state.tablets.required_root(tablet)?
         .is_some_and(|root| start.lsn < root.replay_lsn && start.scn <= root.through))
 }
 
 fn replay_rows(
-    state: &mut State, start: RedoStart, last_scn: u64, id: TxId, part: u64, event: Decoded<'_>, checkpointed: bool,
+    state: &mut Publication, start: RedoStart, last_scn: u64, id: TxId, part: u64, event: Decoded<'_>, checkpointed: bool,
 ) -> Result<()> {
     let Decoded::Redo { tablet, first, rows } = event else { return Err(Error::InvalidLog) };
-    if id.0 > state.reserved_until || first == 0 { return Err(Error::InvalidLog); }
+    if id.0 > state.transactions.reserved_until || first == 0 { return Err(Error::InvalidLog); }
     let last = first.checked_add(rows.len() as u64 - 1).ok_or(Error::InvalidLog)?;
     let skip = covered(state, tablet, start)?;
     let entry = if checkpointed {
@@ -689,22 +689,22 @@ fn replay_rows(
         for (offset, row) in rows.iter().enumerate() {
             let sequence = first + offset as u64;
             if entry.visibility.rolled_back(sequence) { continue; }
-            state.rows.install(tablet, sequence, std::slice::from_ref(row), &entry.visibility);
+            state.tablets.rows.install(tablet, sequence, std::slice::from_ref(row), &entry.visibility);
             count += 1;
         }
         count
     } else {
-        state.rows.install(tablet, first, &rows, &entry.visibility);
+        state.tablets.rows.install(tablet, first, &rows, &entry.visibility);
         rows.len()
     };
     if installed != 0 {
-        state.redo.record(tablet, start.lsn, start.scn, last_scn);
+        state.tablets.redo.record(tablet, start.lsn, start.scn, last_scn);
         entry.visibility.resident_rows.fetch_add(installed, std::sync::atomic::Ordering::Relaxed);
     }
     Ok(())
 }
 
-fn apply(state: &mut State, scn: u64, id: TxId, part: u64, event: Decoded<'_>) -> Result<()> {
+fn apply(state: &mut Publication, scn: u64, id: TxId, part: u64, event: Decoded<'_>) -> Result<()> {
     if matches!(event, Decoded::FreezeBoundary) {
         return Ok(());
     }
@@ -712,17 +712,17 @@ fn apply(state: &mut State, scn: u64, id: TxId, part: u64, event: Decoded<'_>) -
         if floor == 0 || floor > scn {
             return Err(Error::InvalidLog);
         }
-        state.retained_history_floor = Some(state.retained_history_floor.unwrap_or(0).max(floor));
+        state.snapshots.retained_history_floor = Some(state.snapshots.retained_history_floor.unwrap_or(0).max(floor));
         return Ok(());
     }
     if let Decoded::ReserveIds(through) = event {
-        if through <= state.reserved_until {
+        if through <= state.transactions.reserved_until {
             return Err(Error::InvalidLog);
         }
-        state.reserved_until = through;
+        state.transactions.reserved_until = through;
         return Ok(());
     }
-    if id.0 > state.reserved_until {
+    if id.0 > state.transactions.reserved_until {
         return Err(Error::InvalidLog);
     }
     let entry = state.transactions.replay_entry(id);

@@ -559,7 +559,7 @@ impl Engine {
         if !point.redo.is_empty() || point.locks.is_some() {
             let mut state = self.reader.state.write().unwrap();
             if let Some(branch) = &point.locks { state.release_branch_row_locks(tx.id, branch); }
-            state.live.lock_waits.notify_release(tx.id);
+            state.locks.notify_release(tx.id);
         }
         Ok(())
     }

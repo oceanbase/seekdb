@@ -16,7 +16,7 @@
 //! commits, while transaction IDs order admissions. Neither implies the other.
 
 use super::{
-    Arc, Error, Ordering, Outcome, Reader, Result, Snapshot, SnapshotReservation, State, Transaction, TxId,
+    Arc, Error, Ordering, Outcome, Result, Snapshot, Publication, Transaction, TxId,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,11 +59,11 @@ impl Transaction {
     }
 }
 
-impl State {
+impl Publication {
     fn xid_frontier(&self) -> Arc<Frontier> {
         // A completed ID passed through the state write lock. All earlier
         // admissions are therefore installed, even with concurrent BEGINs.
-        let upper = self.live.highest_completed.saturating_add(1);
+        let upper = self.transactions.highest_completed.saturating_add(1);
         let mut active: Vec<_> = self
             .transactions
             .active_entries()
@@ -75,9 +75,9 @@ impl State {
 
     pub(super) fn remember_xid(&mut self, id: TxId, outcome: Outcome) {
         const RETAINED_IDS: usize = 4096;
-        self.live.exposed_outcomes.insert(id, outcome);
-        if self.live.exposed_outcomes.len() > RETAINED_IDS {
-            self.live.exposed_outcomes.pop_first();
+        self.transactions.exposed_outcomes.insert(id, outcome);
+        if self.transactions.exposed_outcomes.len() > RETAINED_IDS {
+            self.transactions.exposed_outcomes.pop_first();
         }
     }
 
@@ -100,11 +100,10 @@ impl State {
             }
         }
         let mut old = None;
-        for index in 0..self.live.current_read_pins.len() {
-            let Some(pin) = self.live.current_read_pins[index].take() else {
+        for index in 0..super::SNAPSHOT_SHARDS {
+            let Some(pin) = self.snapshots.invalidate(index) else {
                 continue;
             };
-            pin.current.store(false, Ordering::Release);
             // A fast read can still be upgrading a weak reference. Retire
             // the last strong owner atomically or preserve the old frontier.
             if let Err(pin) = Arc::try_unwrap(pin) {
@@ -112,18 +111,7 @@ impl State {
                     .get_or_init(|| Arc::clone(old.get_or_insert_with(|| self.xid_frontier())));
             }
         }
-        self.live.highest_completed = self.live.highest_completed.max(highest);
-    }
-}
-
-impl Reader {
-    pub(super) fn current_pin(&self, state: &State) -> Arc<SnapshotReservation> {
-        let shard = super::SNAPSHOT_SHARD.with(|shard| *shard);
-        Arc::clone(state.live.current_read_pins[shard].get_or_init(|| {
-            let pin = self.snapshots.reserve(state.latest_version);
-            pin.current.store(true, Ordering::Relaxed);
-            pin
-        }))
+        self.transactions.highest_completed = self.transactions.highest_completed.max(highest);
     }
 }
 
@@ -132,7 +120,7 @@ impl Snapshot {
     pub fn transaction_status(&self, id: TxId) -> Result<TransactionStatus> {
         let state = self.reader().state.read().unwrap();
         state.running()?;
-        if id.0 > state.live.last_id.load(Ordering::Acquire) {
+        if id.0 > state.transactions.last_id() {
             return Ok(TransactionStatus::Future);
         }
         // Admission IDs are shared with internal transactions. Only IDs
@@ -140,7 +128,7 @@ impl Snapshot {
         let outcome = state.transactions.get(&id)
             .filter(|entry| entry.visibility.exposed.load(Ordering::Acquire))
             .map(|entry| entry.outcome())
-            .or_else(|| state.live.exposed_outcomes.get(&id).copied())
+            .or_else(|| state.transactions.exposed_outcomes.get(&id).copied())
             .or_else(|| state.transactions.active_entries().find_map(|(_, entry)| {
                 if !entry.visibility.exposed.load(Ordering::Acquire) { return None; }
                 let read = entry.workspace.get()?.read.lock().unwrap();

@@ -9,6 +9,9 @@ UPDATE arr_matrix SET a[3][3] = 0 WHERE id = 1;
 --error 2202E
 UPDATE arr_matrix SET a[1] = 0 WHERE id = 1;
 SELECT a, a[NULL][1] AS n FROM arr_matrix WHERE id = 1;
+SELECT a[NULL][1/(id-1)] AS skipped, a[1][NULL] AS last_null FROM arr_matrix WHERE id = 1;
+--error 22012
+SELECT a[1][1/(id-1)] FROM arr_matrix WHERE id = 1;
 DROP TABLE arr_matrix;
 --delimiter //
 DO $$

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::{collections::VecDeque, sync::Arc};
+use std::{collections::VecDeque, hash::{DefaultHasher, Hash, Hasher}, sync::Arc};
 
 use crate::{CompileSettings, PointRead, QuerySource, Statement};
 
@@ -21,8 +21,6 @@ use query::Expr;
 
 use super::{compile_read, parse, ReadExecution, ReadPlan};
 use crate::rows::Access;
-
-const MAX_PLANS: usize = 16;
 
 enum Shape {
     Literal { prefix: Vec<u8>, suffix: Vec<u8>, max_key: u64 },
@@ -36,22 +34,43 @@ struct Entry {
     plan: Arc<ReadPlan>,
 }
 
+fn rebind(access: &Access<'_>, table_name: &str, plan: &ReadPlan) -> error::Result<bool> {
+    let current = access.cached_table(catalog::TableName {
+        schema: "", table: table_name,
+    })?;
+    let Some(table) = current.filter(|table| {
+        !table.has_descendants() && plan.primary_point_table().map(|id| id.version) == Some(table.version())
+    }) else { return Ok(false) };
+    access.bind(table);
+    Ok(true)
+}
+
+fn parameter_table(
+    access: &Access<'_>, plan: &ReadPlan, ty: &sql_types::SqlType,
+) -> error::Result<Option<String>> {
+    let Some(id) = plan.primary_point_table().filter(|_| {
+        matches!(plan.columns(), [column] if !column.computed) && plan.parameter_type(0) == Some(ty)
+    }) else { return Ok(None) };
+    let table = access.resolve(id)?;
+    Ok((!table.is_partitioned()).then(|| table.name.clone()))
+}
+
 impl Entry {
+    fn retained_bytes(&self) -> Option<usize> {
+        let (_, plan) = self.plan.generic_read()?;
+        let sql = match &self.shape {
+            Shape::Literal { prefix, suffix, .. } => prefix.capacity() + suffix.capacity(),
+            Shape::Prepared(sql) => sql.capacity(),
+        };
+        // Include space for the Arc header and spare slots in the growing deque.
+        Some(plan + sql + self.table_name.capacity() + 2 * size_of::<usize>()
+            + 2 * size_of::<(Entry, executor::Reservation)>())
+    }
+
     fn matches(&self, point: PointRead<'_>, settings: CompileSettings) -> bool {
         matches!(&self.shape, Shape::Literal { prefix, suffix, .. }
             if (prefix.as_slice(), suffix.as_slice()) == point.shape() && self.settings == settings
                 && self.plan.parameter_type(0) == Some(Expr::signed_integer_type(point.value())))
-    }
-
-    fn rebind(&self, access: &Access<'_>) -> error::Result<bool> {
-        let current = access.cached_table(catalog::TableName {
-            schema: "", table: &self.table_name,
-        })?;
-        let Some(table) = current.filter(|table| {
-            !table.has_descendants() && self.plan.primary_point_table().map(|id| id.version) == Some(table.version())
-        }) else { return Ok(false) };
-        access.bind(table);
-        Ok(true)
     }
 
     fn bind(&self, point: PointRead<'_>) -> error::Result<ReadExecution> {
@@ -64,27 +83,69 @@ impl Entry {
 
 #[derive(Default)]
 pub(super) struct PointReads {
-    entries: VecDeque<Entry>,
+    entries: VecDeque<(Entry, executor::Reservation)>,
+    memory: Option<executor::MemoryBudget>,
+    recent: VecDeque<u64>,
     generation: u64,
 }
 
 impl PointReads {
+    pub(super) fn new(memory: executor::MemoryBudget) -> Self {
+        Self { memory: Some(memory), ..Self::default() }
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.entries = VecDeque::new();
+        self.recent = VecDeque::new();
+    }
+
+    // Remember only a fingerprint on the first literal lookup. A collision
+    // can admit a plan early, never match a plan for execution.
+    fn seen_before(&mut self, point: PointRead<'_>) -> bool {
+        const HISTORY: usize = 64;
+        let mut hash = DefaultHasher::new();
+        point.shape().hash(&mut hash);
+        let key = hash.finish();
+        if self.recent.contains(&key) {
+            return true;
+        }
+        if self.recent.len() == HISTORY {
+            self.recent.pop_front();
+        }
+        self.recent.push_back(key);
+        false
+    }
+
     // pg_operator and pg_proc can change without a table revision.
     // Private and older snapshots must neither import nor publish templates.
     fn current(&mut self, access: &Access<'_>) -> bool {
         let Some(generation) = access.snapshot.catalog_generation() else { return false };
         if self.generation != generation {
-            self.entries.clear();
+            self.clear();
             self.generation = generation;
         }
         true
     }
 
     fn insert(&mut self, entry: Entry) {
-        if self.entries.len() == MAX_PLANS {
-            self.entries.pop_front();
+        // One-shot compilation has no cache budget. A rejected plan is
+        // still executed by the caller and never changes the query result.
+        let Some(memory) = &self.memory else { return };
+        let Some(bytes) = entry.retained_bytes() else { return };
+        let available = memory.remaining();
+        if bytes > available {
+            let reclaim = self.entries.iter().map(|(_, charge)| charge.bytes()).sum::<usize>();
+            if bytes - available > reclaim {
+                return;
+            }
+            while memory.remaining() < bytes && !self.entries.is_empty() {
+                self.entries.pop_front();
+            }
         }
-        self.entries.push_back(entry);
+        let mut charge = memory.reserve();
+        if charge.grow(bytes).is_ok() {
+            self.entries.push_back((entry, charge));
+        }
     }
 
     // Only a direct column lookup has all its dependencies covered by
@@ -102,12 +163,12 @@ impl PointReads {
             metadata.validate_result(plan.columns())?;
             return Ok(ReadExecution::Ordinary(plan, vec![value.clone()]));
         }
-        if let Some(index) = self.entries.iter().position(|entry| {
+        if let Some(index) = self.entries.iter().position(|(entry, _)| {
             matches!(&entry.shape, Shape::Prepared(sql) if sql == query.source)
                 && entry.settings == query.settings && entry.plan.parameter_type(0) == Some(ty)
         }) {
-            let entry = &self.entries[index];
-            if entry.rebind(access)? {
+            let (entry, _) = &self.entries[index];
+            if rebind(access, &entry.table_name, &entry.plan)? {
                 metadata.validate_result(entry.plan.columns())?;
                 return Ok(ReadExecution::Point(Arc::clone(&entry.plan), value.clone()));
             }
@@ -115,17 +176,11 @@ impl PointReads {
         }
         let plan = compile()?;
         metadata.validate_result(plan.columns())?;
-        if let Some(id) = plan.primary_point_table().filter(|_| {
-            matches!(plan.columns(), [column] if !column.computed) && plan.parameter_type(0) == Some(ty)
-        }) {
-            let table = access.resolve(id)?;
-            if table.is_partitioned() {
-                return Ok(ReadExecution::Ordinary(plan, vec![value.clone()]));
-            }
+        if let Some(table_name) = parameter_table(access, &plan, ty)? {
             let plan = Arc::new(plan);
             self.insert(Entry {
                 shape: Shape::Prepared(query.source.to_vec()), settings: query.settings,
-                table_name: table.name.clone(), plan: Arc::clone(&plan),
+                table_name, plan: Arc::clone(&plan),
             });
             return Ok(ReadExecution::Point(plan, value.clone()));
         }
@@ -139,7 +194,7 @@ impl PointReads {
     ) -> bool {
         self.entries
             .iter()
-            .any(|entry| entry.matches(point, settings))
+            .any(|(entry, _)| entry.matches(point, settings))
     }
 
     pub(super) fn compile(
@@ -155,14 +210,14 @@ impl PointReads {
         if let Some(index) = self
             .entries
             .iter()
-            .position(|entry| entry.matches(point, settings))
+            .position(|(entry, _)| entry.matches(point, settings))
         {
-            let entry = &self.entries[index];
+            let (entry, _) = &self.entries[index];
             let Shape::Literal { max_key, .. } = entry.shape else { unreachable!() };
             if point.value() as u64 > max_key {
                 return compile_literal(access, point, query, settings);
             }
-            if entry.rebind(access)? {
+            if rebind(access, &entry.table_name, &entry.plan)? {
                 return entry.bind(point);
             }
             self.entries.remove(index);
@@ -170,7 +225,9 @@ impl PointReads {
 
         if let Some(entry) = compile_template(access, point, settings) {
             let execution = entry.bind(point)?;
-            self.insert(entry);
+            if self.memory.is_some() && self.seen_before(point) {
+                self.insert(entry);
+            }
             return Ok(execution);
         }
 

@@ -19,6 +19,7 @@ use sql_types::{
     postgres::routines::{FunctionNotice, OutputBinding, RoutineLanguage},
     Oid, SqlType,
 };
+use crate::ProgramCache;
 use values::ScalarValue;
 
 pub struct Definition<'a> {
@@ -66,6 +67,7 @@ pub struct Set<'a> {
 }
 
 pub struct Call<'a> {
+    pub programs: &'a dyn ProgramCache,
     pub oid: Oid,
     pub signature: &'a str,
     pub definition: Definition<'a>,
@@ -115,6 +117,11 @@ pub trait Language: Sync {
     fn validate(&self, input: Validation<'_>) -> Result<()>;
     fn inline(&self, host: &dyn Host, source: &[u8]) -> Result<()>;
     fn call(&self, host: &dyn Host, input: Invocation<'_, '_>) -> Result<Returned>;
+
+    /// Diagnostic site for a stored projection executed without a language frame.
+    fn projection_location(&self, _source: &[u8]) -> Option<crate::StatementLocation> {
+        None
+    }
 
     fn context(&self, signature: &str, line: usize, label: &str) -> String {
         format!("function {signature} line {line} at {label}")

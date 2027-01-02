@@ -22,6 +22,13 @@ pub fn decode(bytes: &[u8]) -> Result<&str, EncodingError> {
     })
 }
 
+/// Validate an owned UTF-8 buffer without copying the bytes.
+pub fn decode_owned(bytes: Vec<u8>) -> Result<String, EncodingError> {
+    String::from_utf8(bytes).map_err(|e| EncodingError::InvalidInput {
+        valid_up_to: e.utf8_error().valid_up_to(),
+    })
+}
+
 /// Validate one scalar without decoding a code point or scanning the rest.
 /// The lead-specific ranges exclude overlong forms, surrogates and > U+10FFFF.
 #[inline]

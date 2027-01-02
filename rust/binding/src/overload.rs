@@ -1325,19 +1325,15 @@ pub(crate) fn min_max(
     if values.is_empty() {
         return Err(sql_error::syntax());
     }
+    use sql_function::ordering::ScalarOrder;
     if values.iter().filter_map(Expr::sql_type)
-        .any(|ty| !ty.is_null() && ty.base_type().builtin().is_none() && !ty.base_type().is_named_enum())
+        .any(|ty| !ty.is_null() && !ScalarOrder::accepts_input(ty.base_type()))
     {
         return Err(sql_error::unsupported());
     }
     let name = if greatest { "GREATEST" } else { "LEAST" };
     let return_type = common(catalog, &mut values, name)?.sql_type;
-    let base = return_type.base_type();
-    if !(base.is_numeric() || base.is_named_enum() || base.text_collation().is_some()
-        || matches!(base.builtin(), Some(
-            Oid::BOOL | Oid::DATE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ | Oid::BYTEA
-        )))
-    {
+    if !ScalarOrder::supports_common_type(return_type.base_type()) {
         return Err(sql_error::unsupported());
     }
     Ok(Expr::Call {

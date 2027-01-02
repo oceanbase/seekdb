@@ -704,25 +704,6 @@ pub(super) fn term(
                 _ => format!("({value}).{field}"),
             })
         }
-        Expr::Like {
-            input,
-            pattern,
-            escape,
-            insensitive,
-            ..
-        } => {
-            let op = if *insensitive { "~~*" } else { "~~" };
-            if matches!(escape.kind(), Expr::Constant(v) if v.as_bytes().ok().flatten().as_deref() == Some(b"\\"))
-            {
-                return binary(input, op, pattern);
-            }
-            Some(format!(
-                "({} {op} like_escape({}, {}))",
-                child(input)?,
-                child(pattern)?,
-                child(escape)?
-            ))
-        }
         Expr::Subscript {
             array,
             bounds,
@@ -940,9 +921,12 @@ pub(super) fn term(
             }
             Some(format!("({})::{target}", child(input)?))
         }
-        Expr::AssignSqlValue { input, target } if input.result_type() == target => child(input),
-        Expr::AssignSqlValue { input, target } if matches!(input.kind(), Expr::Constant(v) if v.is_null()) =>
+        Expr::Assign { input, operation: sql_function::assignment::Assignment::Column(column), .. }
+            if input.result_type() == column.target() => child(input),
+        Expr::Assign { input, operation: sql_function::assignment::Assignment::Column(column), .. }
+            if matches!(input.kind(), Expr::Constant(v) if v.is_null()) =>
         {
+            let target = column.target();
             let ty = access
                 .resolver()
                 .ok()?

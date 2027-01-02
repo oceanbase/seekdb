@@ -1,0 +1,46 @@
+--disable_query_log
+CREATE ROLE routine_reader;
+--delimiter //
+CREATE FUNCTION scoped_add(v int) RETURNS int LANGUAGE plpgsql AS $$
+BEGIN
+  RETURN v + 1;
+END $$//
+--delimiter ;
+REVOKE EXECUTE ON FUNCTION scoped_add(int) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION scoped_add(int) TO routine_reader;
+SET plan_cache_mode = force_generic_plan;
+PREPARE counted(int) AS
+  SELECT sum(scoped_add(nullif(i, 2))) AS total FROM generate_series(1, $1) g(i);
+EXECUTE counted(4);
+SET ROLE routine_reader;
+EXECUTE counted(3);
+RESET ROLE;
+BEGIN;
+SAVEPOINT granted;
+REVOKE EXECUTE ON FUNCTION scoped_add(int) FROM routine_reader;
+SET ROLE routine_reader;
+--error 42501
+EXECUTE counted(4);
+ROLLBACK TO granted;
+SET ROLE routine_reader;
+EXECUTE counted(4);
+RESET ROLE;
+--delimiter //
+CREATE OR REPLACE FUNCTION scoped_add(v int) RETURNS int LANGUAGE plpgsql AS $$
+BEGIN
+  RETURN v * 2;
+END $$//
+--delimiter ;
+EXECUTE counted(4);
+ROLLBACK;
+EXECUTE counted(4);
+REVOKE EXECUTE ON FUNCTION scoped_add(int) FROM routine_reader;
+SET ROLE routine_reader;
+--error 42501
+EXECUTE counted(3);
+RESET ROLE;
+EXECUTE counted(3);
+DEALLOCATE counted;
+RESET plan_cache_mode;
+DROP FUNCTION scoped_add(int);
+DROP ROLE routine_reader;

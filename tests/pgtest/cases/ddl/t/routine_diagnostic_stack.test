@@ -1,0 +1,31 @@
+--disable_query_log
+--delimiter //
+CREATE FUNCTION site_child(fail boolean) RETURNS text LANGUAGE plpgsql AS $$
+DECLARE s text;
+BEGIN
+    IF fail THEN
+        RAISE EXCEPTION 'child error';
+    END IF;
+    GET DIAGNOSTICS s = PG_CONTEXT;
+    RETURN s;
+END $$//
+CREATE FUNCTION site_parent(fail boolean) RETURNS text LANGUAGE plpgsql AS $$
+DECLARE s text; ctx text;
+BEGIN
+    BEGIN
+        s := site_child(fail);
+    EXCEPTION WHEN raise_exception THEN
+        RAISE;
+    END;
+    GET DIAGNOSTICS ctx = PG_CONTEXT;
+    RETURN s || ' / ' || ctx;
+EXCEPTION WHEN raise_exception THEN
+    GET STACKED DIAGNOSTICS s = PG_EXCEPTION_CONTEXT;
+    GET DIAGNOSTICS ctx = PG_CONTEXT;
+    RETURN s || ' / ' || ctx;
+END $$//
+--delimiter ;
+SELECT replace(site_parent(false), chr(10), ' | ') AS regular;
+SELECT replace(site_parent(true), chr(10), ' | ') AS caught;
+SELECT replace(site_child(false), chr(10), ' | ') AS fresh;
+DROP FUNCTION site_parent(boolean), site_child(boolean);

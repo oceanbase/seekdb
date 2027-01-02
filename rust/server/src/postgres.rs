@@ -751,10 +751,10 @@ impl ExtendedQueryHandler for QueryHandler {
                 statement,
                 supplied,
             ));
-        if let Some(name) = &message.name {
-            self.session.lock().register_statement(name,
-                parsed.as_ref().map(|stmt| Arc::clone(&stmt.statement))).map_err(errors::query_error)?;
-        }
+        self.session.lock().register_statement(
+            message.name.as_deref(),
+            parsed.as_ref().map(|stmt| Arc::clone(&stmt.statement)),
+        ).map_err(errors::query_error)?;
         let name = message.name.unwrap_or_else(|| DEFAULT_NAME.to_owned());
         match parsed {
             Some(stmt) => client.portal_store().put_statement(Arc::new(stmt)),

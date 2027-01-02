@@ -324,7 +324,6 @@ expression_enum! {
             left: Expr,
             right: Expr,
         },
-        Like { operands: [Expr; 3], insensitive: bool },
         Logical {
             operator: LogicalOperator,
             operands: Vec<Expr>,
@@ -699,15 +698,28 @@ impl Expr {
     }
 }
 
+impl Expr {
+    /// Return the catalog-verified operation and its already normalized pattern.
+    /// Overloads with the same spelling can have unrelated matching semantics.
+    pub fn pattern_operator(&self) -> Option<(&'static str, &[Expr; 2])> {
+        let Self::Call { function: super::Function::Procedure(proc), operands, .. } = self else {
+            return None;
+        };
+        let op = ::sql_types::postgres::builtins::operator(proc.operator?)?;
+        let symbol = op.name.symbol();
+        if op.procedure.oid != proc.oid || !matches!(symbol, "~~" | "~~*" | "!~~" | "!~~*") {
+            return None;
+        }
+        Some((symbol, operands.as_ref().try_into().ok()?))
+    }
+}
+
 impl Predicate {
     pub fn uses_parameter(&self) -> bool {
         self.any_child(Expr::uses_parameter)
     }
 
     pub fn nullable(&self) -> bool {
-        if let Self::Like { operands: [subject, pattern, _], .. } = self {
-            return subject.nullable() || pattern.nullable();
-        }
         !matches!(
             self,
             Self::NullTest { .. }

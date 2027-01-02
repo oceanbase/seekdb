@@ -43,7 +43,7 @@ impl Engine {
         if snapshot.view.transaction.is_none_or(|own| own.tx != tx.id) {
             return Err(Error::InvalidSnapshot);
         }
-        let exports = state.live.exports.entry(tx.id).or_default();
+        let exports = state.snapshots.exports.entry(tx.id).or_default();
         exports.push(Export {
             pin: Arc::clone(&snapshot._reservation),
             database,
@@ -70,7 +70,7 @@ impl Engine {
             || tx.isolation == Isolation::ReadCommitted {
             return Ok(AlreadyStarted);
         }
-        let Some(source) = state.live.exports.get(&owner)
+        let Some(source) = state.snapshots.exports.get(&owner)
             .and_then(|exports| exports.get(ordinal.checked_sub(1)?)) else { return Ok(Missing) };
         if tx.isolation == Isolation::Serializable {
             if source.isolation != Isolation::Serializable { return Ok(NotSerializable); }

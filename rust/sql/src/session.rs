@@ -38,7 +38,9 @@ mod ddl;
 pub(crate) use ddl::password::scram_verifier;
 pub use ddl::password::ScramVerifier;
 pub(crate) mod cursor;
+mod plans;
 mod point_reads;
+pub(super) mod literal_reads;
 pub(crate) mod prepared;
 mod record;
 pub use prepared::PreparedStatement;
@@ -154,7 +156,7 @@ pub enum Reply {
 // Bound the input and output rows held before the next socket write.
 // Large or unknown payloads and ordered diagnostics stay row-at-a-time.
 fn output_batch_size(plan: &ReadPlan, access: &Access<'_>) -> error::Result<NonZeroUsize> {
-    let Some(table) = plan.streaming_scan().filter(|table| !table.is_virtual()) else {
+    let Some(table) = plan.batch_scan().filter(|table| !table.is_virtual()) else {
         return Ok(NonZeroUsize::MIN);
     };
     let relation = access.resolve(table)?;
@@ -200,9 +202,9 @@ fn replay_batch_size(columns: &[crate::SelectColumn]) -> NonZeroUsize {
 
 pub(crate) type QueryRows = (Vec<crate::SelectColumn>, Vec<Vec<ScalarValue>>);
 
-/// Ordinary prepared statements rebind under current relation locks on
-/// every execution. Keep types and the input context used to bind literals.
-/// Literal and generic point plans rebind by OID and catalog revision.
+/// Prepared statements retain their type contract across DDL. A reusable
+/// generic read must reopen under current locks, settings and grants.
+/// Keep the input context used to bind literals and direct write targets.
 #[derive(Clone)]
 pub struct PreparedMetadata {
     pub parameters: Vec<Option<SqlType>>,
@@ -247,14 +249,17 @@ type ReadPlan = crate::CompiledQuery<crate::rows::BindingId, catalog::Oid>;
 
 enum ReadExecution {
     Ordinary(ReadPlan, Vec<ScalarValue>),
-    Prepared(ReadPlan, Vec<ScalarValue>, prepared::PlanChoice),
+    // The protocol records its choice at Bind/Execute. Named SQL statements
+    // count the selected plan when execution starts, after any lock retries.
+    Prepared(Arc<ReadPlan>, Vec<ScalarValue>, Option<prepared::PlanChoice>),
     Point(Arc<ReadPlan>, ScalarValue),
 }
 
 impl ReadExecution {
     fn parts(&self) -> (&ReadPlan, &[ScalarValue]) {
         match self {
-            Self::Ordinary(plan, values) | Self::Prepared(plan, values, _) => (plan, values),
+            Self::Ordinary(plan, values) => (plan, values),
+            Self::Prepared(plan, values, _) => (plan, values),
             Self::Point(plan, value) => (plan, std::slice::from_ref(value)),
         }
     }
@@ -293,20 +298,22 @@ fn compile_write(access: &Access<'_>, source: crate::WriteSource<'_>, parameters
 
 pub use sql_error::Notice;
 
-struct RoutineLocation {
-    language: &'static dyn sql_spi::Language,
-    signature: String,
-    line: usize,
-    label: &'static str,
+/// Owned by one query, including retries and nested routine calls.
+#[derive(Default)]
+struct StatementExecution {
+    deadline: std::cell::OnceCell<Option<Instant>>,
+    routines: ddl::StatementRoutines,
+    scalar_plans: std::cell::OnceCell<Box<ddl::ScalarPlans>>,
 }
 
 pub struct Session {
+    statement: Option<StatementExecution>,
     pub(crate) memory: executor::MemoryBudget,
     worker: Option<parallel::Worker>,
     leader: std::cell::Cell<bool>,
     portals: portal::Portals,
     sql_source_depth: std::cell::Cell<usize>,
-    routine_stack: RefCell<Vec<RoutineLocation>>,
+    routine_stack: ddl::RoutineStack,
     state: sql_session::SessionState,
     instance: RowStore,
     disconnected: Arc<dyn Fn() -> bool + Send + Sync>,
@@ -333,8 +340,11 @@ pub struct Session {
     database_renames: Vec<catalog::AdmissionGuard>,
     savepoints: Vec<savepoint::Scope>,
     on_commit: Vec<::ddl::host::OnCommit>,
-    point_reads: PointReads,
+    plans: plans::SessionPlans,
     statements: prepared::Statements,
+    // The protocol owns the unnamed statement. DISCARD PLANS also needs
+    // to release its read plan without keeping the statement alive.
+    unnamed_statement: std::sync::Weak<PreparedStatement>,
     routine_records: RefCell<record::RoutineRecords>,
     notices: std::cell::RefCell<Vec<Notice>>,
     block_depth: std::cell::Cell<usize>,
@@ -442,8 +452,10 @@ impl Session {
             database_renames: Vec::new(),
             savepoints: Vec::new(),
             on_commit: Vec::new(),
-            point_reads: PointReads::default(),
+            plans: Default::default(),
+            statement: None,
             statements: Default::default(),
+            unnamed_statement: Default::default(),
             routine_records: Default::default(),
             notices: Default::default(),
             worker: None,
@@ -1031,6 +1043,19 @@ impl Session {
         failed_transaction: bool,
         mut emit: impl FnMut(&[crate::SelectColumn], Vec<Vec<ScalarValue>>, ObjectNames<'_>) -> error::Result<()>,
     ) -> error::Result<Reply> {
+        self.statement = Some(Default::default());
+        let result = self.query_inner(query, prepared, failed_transaction, &mut emit);
+        self.statement = None;
+        result
+    }
+
+    fn query_inner(
+        &mut self,
+        query: &[u8],
+        prepared: Option<(&PreparedMetadata, &[ScalarValue])>,
+        failed_transaction: bool,
+        mut emit: impl FnMut(&[crate::SelectColumn], Vec<Vec<ScalarValue>>, ObjectNames<'_>) -> error::Result<()>,
+    ) -> error::Result<Reply> {
         let track = self.settings.boolean(Key::TrackActivities);
         let activity = self.backend_activity.as_ref().map(|backend| backend.start(query, track));
         let identify = track && activity.is_some() && self.settings.compute_query_id();
@@ -1044,7 +1069,7 @@ impl Session {
         let settings = self.compile_settings();
         self.reset_wait_limits();
         let point = (!failed_transaction && prepared.is_none()).then(|| PointRead::recognize(query)).flatten();
-        if let Some(point) = point.filter(|point| !identify && self.point_reads.contains(*point, settings)) {
+        if let Some(point) = point.filter(|point| !identify && self.plans.points.contains(*point, settings)) {
             return self.execute_read(&mut emit, |access, cache| {
                 cache.compile(access, point, None, settings)
             });
@@ -1309,7 +1334,7 @@ impl Session {
                 Ok(Reply::Command("DISCARD SEQUENCES", None))
             }
             Statement::Session(SessionCommand::DeallocateAll) => {
-                self.point_reads = PointReads::default();
+                self.plans.points.clear();
                 Ok(Reply::DeallocateAll(std::mem::take(&mut self.statements).into_keys().collect()))
             }
             Statement::Session(SessionCommand::AlterSystem(changes)) => {
@@ -1442,10 +1467,23 @@ impl Session {
                     };
                     return self.emit_rows(rows, emit);
                 }
+                let budget = (self.can_reuse_read() && (values.is_empty() || self.force_generic_plan()))
+                    .then(|| self.plans.read_budget());
                 self.execute_read(emit, |access, _| {
-                    let (plan, _, choice) = prepared::plan(access, query, &statement.metadata, &values, false)?;
+                    let metadata = &statement.metadata;
+                    let cached = if budget.is_some() { metadata.reopen_read(access, query)? } else { None };
+                    let (plan, choice) = if let Some(plan) = cached {
+                        (plan, prepared::PlanChoice::reused(metadata))
+                    } else {
+                        let (plan, _, choice) = prepared::plan(access, query, metadata, &values, false)?;
+                        let plan = Arc::new(plan);
+                        if let Some(memory) = budget.as_ref().filter(|_| choice.generic) {
+                            metadata.save_read(access, query, &plan, memory)?;
+                        }
+                        (plan, choice)
+                    };
                     let values = crate::relation_names::bind(access, types, &values)?.into_owned();
-                    Ok(ReadExecution::Prepared(plan, values, choice))
+                    Ok(ReadExecution::Prepared(plan, values, Some(choice)))
                 }).map_err(|err| match err.downcast::<sql_error::LocatedDiagnostic>() {
                     // The recompiled SQL belongs to PREPARE. Its offset
                     // cannot be applied to the current EXECUTE text.
@@ -1536,6 +1574,9 @@ impl Session {
         let Some(Setting::Text(mode)) = self.settings.get(Key::PlanCacheMode) else { unreachable!() };
         let generic = mode == "force_generic_plan";
         let custom = mode == "force_custom_plan";
+        let literals = prepared.is_none() && !custom && self.can_reuse_read();
+        let reusable = prepared.filter(|_| generic && self.can_reuse_read())
+            .map(|(metadata, _)| (metadata, self.plans.read_budget()));
         self.execute_read(emit, |access, cache| {
             if let Some((metadata, _)) = prepared {
                 metadata
@@ -1545,6 +1586,11 @@ impl Session {
             if let Some(point) = point {
                 return cache.compile(access, point, Some(query), settings);
             }
+            if literals {
+                if let Some(execution) = access.instance.literal_reads.lookup(access, query)? {
+                    return Ok(execution);
+                }
+            }
             if let Some((metadata, [value])) = prepared {
                 if generic && matches!(metadata.parameters.as_slice(), [Some(ty)]
                     if matches!(ty.oid(), Oid::INT2 | Oid::INT4 | Oid::INT8))
@@ -1553,6 +1599,18 @@ impl Session {
                     return cache.generic(access, query, metadata, value);
                 }
             }
+            if let Some((metadata, memory)) = &reusable {
+                let plan = if let Some(plan) = metadata.reopen_read(access, query)? {
+                    plan
+                } else {
+                    let plan = Arc::new(plan_read(access, query, types, ScanParameters::Execute(parameters))?);
+                    metadata.validate_result(plan.columns())?;
+                    metadata.save_read(access, query, &plan, memory)?;
+                    plan
+                };
+                let values = crate::relation_names::bind(access, types, parameters)?.into_owned();
+                return Ok(ReadExecution::Prepared(plan, values, None));
+            }
             let mut plan = plan_read(access, query, types, ScanParameters::Execute(parameters))?;
             let parameters = crate::relation_names::bind(access, types, parameters)?.into_owned();
             if custom && !parameters.is_empty() {
@@ -1560,6 +1618,10 @@ impl Session {
             }
             Ok(ReadExecution::Ordinary(plan, parameters))
         })
+    }
+
+    fn can_reuse_read(&self) -> bool {
+        self.worker.is_none() && self.temporary.get().is_none()
     }
 
     fn sort_target(&self) -> usize {
@@ -1622,7 +1684,7 @@ impl Session {
         let settings = AttemptSettings::default();
         let mut run = |session: &Session, access: &Access<'_>, mut execution: ReadExecution| {
             let functions = functions::Calls::new(session, access).with_checks(&checks);
-            if let ReadExecution::Prepared(_, _, choice) = &execution {
+            if let ReadExecution::Prepared(_, _, Some(choice)) = &execution {
                 choice.record();
             }
             let records =
@@ -1643,6 +1705,7 @@ impl Session {
             }))?;
             Ok::<_, error::Error>((columns.to_vec(), settings.take()))
         };
+        let mut initial_plan = None;
         // Even a single read can observe one side of a serialization
         // cycle. Its predicates must survive until overlapping writers end.
         if implicit && self.next_isolation() != Isolation::Serializable {
@@ -1664,13 +1727,26 @@ impl Session {
                 reads: Some(&reads),
                 snapshot: self.instance.engine().snapshot(None)?,
             };
-            let execution = compile(&access, &mut self.point_reads);
+            let execution = compile(&access, &mut self.plans.points);
             if execution.as_ref().is_ok_and(|plan| plan.parts().0.locks_rows) {
                 drop(access);
                 return self.locking_read(emit, compile);
             }
             let requires_owner = execution.as_ref().is_ok_and(|plan| plan.parts().0.requires_transaction);
-            if let Some(_locks) = if requires_owner { None } else { access.snapshot.try_statement_locks(reads.take().into_keys())? } {
+            let keys = reads.take().into_keys();
+            if requires_owner {
+                // Opening a transaction resets temporary access and replaces the
+                // binding table. Only a plan without either dependency or any
+                // pending relation locks can survive the change of owner.
+                if keys.is_empty()
+                    && access.bindings.borrow().is_empty()
+                    && self.temporary.get().is_none()
+                {
+                    if let Some(generation) = access.snapshot.catalog_generation() {
+                        initial_plan = Some((access.snapshot.version(), generation, execution?));
+                    }
+                }
+            } else if let Some(_locks) = access.snapshot.try_statement_locks(keys)? {
                 self.next = TransactionOverrides::default();
                 let (columns, changes) = run(self, &access, execution?)?;
                 emit(&columns, Vec::new(), ObjectNames::new(None))?;
@@ -1678,11 +1754,16 @@ impl Session {
                 return Ok(Reply::Rows);
             }
         }
-        // Rebind under a normal owner when a lock needs to wait. No rows
-        // have been sent. The entire query uses one post-wait data view.
-        // The transaction-bound expansion can see a newly replaced view.
-        // Switch before the first batch and rebind in a statement context.
-        let output = self.read_with_checks(&compile, |session, access, execution| {
+        // The first attempt may inherit a plan on the same snapshot. A lock
+        // wait or a retry must rebind under the owner before emitting rows.
+        let output = self.read_with_checks(|access, cache| {
+            if let Some((version, generation, execution)) = initial_plan.take() {
+                if version == access.snapshot.version() && access.snapshot.catalog_generation() == Some(generation) {
+                    return Ok(execution);
+                }
+            }
+            compile(access, cache)
+        }, |session, access, execution| {
             if execution.parts().0.locks_rows { return Ok(None); }
             run(session, access, execution).map(Some)
         }, Some((&checks, &settings)))?;
@@ -1707,7 +1788,7 @@ impl Session {
 
     fn read_with_checks<P, T>(
         &mut self,
-        compile: impl Fn(&Access<'_>, &mut PointReads) -> error::Result<P>,
+        mut compile: impl FnMut(&Access<'_>, &mut PointReads) -> error::Result<P>,
         mut run: impl FnMut(&Session, &Access<'_>, P) -> error::Result<T>,
         attempt: Option<(&RefCell<crate::rows::DeferredChecks>, &AttemptSettings)>,
     ) -> error::Result<T> {
@@ -1735,7 +1816,7 @@ impl Session {
             };
             let refresh = access.owner.is_some_and(|tx| can_rebind_statement(tx.isolation(), temporary));
             let owner = if temporary { None } else { access.owner };
-            let mut execution = compile(&access, &mut self.point_reads);
+            let mut execution = compile(&access, &mut self.plans.points);
             if refresh {
                 // A nested view may have changed while we waited for its lock.
                 // Rebuild the whole reference chain under the retained locks.
@@ -1751,7 +1832,7 @@ impl Session {
                     }
                     access.bindings.get_mut().clear();
                     access.snapshot = current;
-                    execution = compile(&access, &mut self.point_reads);
+                    execution = compile(&access, &mut self.plans.points);
                 }
             }
             let execution = execution?;

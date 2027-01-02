@@ -19,7 +19,7 @@ use std::{
 };
 use wal::TrackedAppendBatch;
 
-use super::{ActiveWriter, ApplyRequest, CommitPublisher, Engine, Error, Result, State, TabletId, TxId};
+use super::{ActiveWriter, ApplyRequest, CommitPublisher, Engine, Error, Result, Publication, TabletId, TxId};
 
 /// The writer owns only metadata. WAL owns the bytes and delivers each
 /// receipt in order. Small transactions never allocate this queue.
@@ -44,7 +44,7 @@ impl ActiveWriter {
     }
 }
 
-impl State {
+impl Publication {
     pub(super) fn cancel_redo_waiters(&self) {
         for (_, entry) in self.transactions.active_entries() {
             let Some(ws) = entry.workspace.get() else { continue };

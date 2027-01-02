@@ -12,9 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::{collections::BTreeMap, iter::Peekable, ops::{Bound, RangeBounds}};
+use std::{collections::BTreeMap, ops::{Bound, RangeBounds}};
 
 use std::sync::Arc;
+use storage::sstable::{RowScratch, RowStream};
 use transaction::{FrozenRowVersion, Outcome, TxId, VisibleVersion};
 
 use super::{PinnedTable, Error, PhysicalRow, ReadPin, ScanVersion, TabletView};
@@ -36,7 +37,8 @@ impl AsRef<storage::sstable::Sstable> for StreamTable {
 }
 
 pub(crate) struct CommittedRows {
-    streams: Vec<storage::sstable::Rows<StreamTable>>,
+    streams: Vec<RowStream<StreamTable>>,
+    scratch: RowScratch,
     reverse: bool,
     snapshot: bool,
 }
@@ -70,27 +72,31 @@ impl TabletView {
     pub(super) fn point_row(
         &self, key: &[u8], upper: u64, include_values: bool, columns: Option<Arc<[u32]>>,
     ) -> Result<Option<PhysicalRow>, Error> {
-        if self.tables.iter().any(|table| table.needs_sequence_merge()) {
+        if self.tables.iter().any(|table| table.has_pending()) {
             let range = super::point_range(self.tablet, key, upper);
             return self.project_disk_rows(range, false, None, VersionSelection::All, include_values, columns)
                 .next().transpose();
         }
         // New flushes are appended. Probe them first, but use only the
         // table's version bound to skip reads. A tombstone also shadows
-        // older values. On ties keep the first table in manifest order.
+        // older values. On equal ranks keep the first table in manifest order.
         let projection = projection(include_values, columns);
         let (lo, end) = storage::sstable::row_point_bounds(self.tablet, key, upper);
-        let mut best: Option<PhysicalRow> = None;
+        let mut best = None;
+        let mut order = (0, 0);
         for table in self.tables.iter().rev() {
-            if best.as_ref().is_some_and(|row| table.all_versions_before(row.version)) {
+            if table.all_versions_before(order.0) {
                 continue;
             }
-            let row = table.first_from(&lo, Bound::Excluded(&end), &projection).map_err(Error::sstable)?;
-            if let Some(row) = row.filter(|row| best.as_ref().is_none_or(|prior| row.version >= prior.version)) {
+            let Some(row) = table.first_version_from(&lo, Bound::Excluded(&end), &projection)
+                .map_err(Error::sstable)? else { continue };
+            let candidate = row.version.committed_order().ok_or(Error::Corrupt)?;
+            if candidate >= order {
+                order = candidate;
                 best = Some(row);
             }
         }
-        Ok(best)
+        best.map(PhysicalRow::committed).transpose().map_err(Error::sstable)
     }
 
     pub(crate) fn disk_rows(&self, range: crate::kv::Range, reverse: bool) -> Rows {
@@ -107,7 +113,13 @@ impl TabletView {
         columns: Option<Arc<[u32]>>,
     ) -> Rows {
         let projection = projection(include_values, columns);
-        if self.tables.iter().any(|table| table.needs_sequence_merge()) {
+        let snapshot = matches!(versions, VersionSelection::Snapshot(_));
+        // Snapshot reads need just the highest (commit, statement) for a key.
+        // History and delta reads may also need the preceding statement.
+        let needs_merge = self.tables.iter().any(|table| {
+            if snapshot { table.has_pending() } else { table.needs_sequence_merge() }
+        });
+        if needs_merge {
             let mut raw = range.clone();
             if let Bound::Included(start) | Bound::Excluded(start) = &range.start {
                 if let Ok((key, _)) = super::decode_key(start) {
@@ -123,33 +135,48 @@ impl TabletView {
                 VersionSelection::Before(version, sequence) => Some((version, sequence)),
                 _ => None,
             };
-            return Rows::Mixed(MixedRows { streams: self.tables.iter().map(|table| {
-                let rows = storage::sstable::VersionRows::new(table.clone(), raw.clone(), reverse, projection.clone());
-                (table.clone(), rows.peekable())
-            }).collect(),
-                range, reverse, lease: lease.cloned(), before, buffered: Vec::new().into_iter() });
+            // Compare physical fences only after expanding both bounds to include
+            // all pending and resolved versions of the boundary rows.
+            let streams = self.tables.iter()
+                .filter(|table| table.may_overlap(&raw.start, &raw.end))
+                .map(|table| {
+                    let rows = RowStream::new(table.clone(), raw.clone(), reverse, projection.clone());
+                    (table.clone(), VersionStream { rows, head: None })
+                })
+                .collect();
+            return Rows::Mixed(MixedRows {
+                streams,
+                scratch: RowScratch::default(),
+                range,
+                reverse,
+                lease: lease.cloned(),
+                before,
+                key: Vec::new(),
+                buffered: BTreeMap::new().into_values(),
+            });
         }
         Rows::Committed(CommittedRows {
             streams: self
                 .tables
                 .iter()
                 .enumerate()
+                .filter(|(_, table)| table.may_overlap(&range.start, &range.end))
                 .map(|(index, table)| {
-                    use storage::sstable::Rows;
                     let table = match lease {
                         Some(pin) => StreamTable::Snapshot(pin.clone(), index),
                         None => StreamTable::Independent(table.clone()),
                     };
                     match versions {
-                        VersionSelection::Snapshot(window) => Rows::for_snapshot(
+                        VersionSelection::Snapshot(window) => RowStream::for_snapshot(
                             table, range.clone(), reverse, projection.clone(), window.after, window.through,
                         ),
-                        _ => Rows::new(table, range.clone(), reverse, projection.clone()),
+                        _ => RowStream::new(table, range.clone(), reverse, projection.clone()),
                     }
                 })
                 .collect(),
             reverse,
-            snapshot: matches!(versions, VersionSelection::Snapshot(_)),
+            scratch: RowScratch::default(),
+            snapshot,
         })
     }
 }
@@ -190,36 +217,33 @@ impl CommittedRows {
 
     #[inline]
     pub(super) fn next_batch(&mut self) -> Result<Option<(storage::sstable::RowBatch<'_>, u64)>, Error> {
-        let mut selected: Option<(storage::sstable::RowBatch<'_>, u64)> = None;
+        let mut selected: Option<(storage::sstable::RowBatch<'_>, (u64, u64))> = None;
         for stream in &mut self.streams {
-            let mut batch = stream.batch().map_err(Error::sstable)?;
-            let Some((key, version)) = batch.head() else { continue };
-            let version = match version {
-                FrozenRowVersion::Committed { version } | FrozenRowVersion::Resolved { version, .. } => version,
-                _ => return Err(Error::Corrupt),
-            };
+            let mut batch = stream.batch(&mut self.scratch).map_err(Error::sstable)?;
+            let Some((key, stamp)) = batch.head() else { continue };
+            let rank = stamp.committed_order().ok_or(Error::Corrupt)?;
             if let Some((prior, previous)) = &mut selected {
                 let other = prior.head().unwrap().0;
                 let order = key.cmp(other);
                 if self.snapshot && order.is_eq() {
                     // Both versions passed the same snapshot window. Drop the
                     // older head before either stream fetches its overflow data.
-                    if version <= *previous {
+                    if rank <= *previous {
                         batch.discard();
                         continue;
                     }
                     prior.discard();
                 } else {
-                    let order = order.then_with(|| (*previous).cmp(&version));
+                    let order = order.then_with(|| previous.0.cmp(&rank.0));
                     let order = if self.reverse { order.reverse() } else { order };
                     if !order.is_lt() {
                         continue;
                     }
                 }
             }
-            selected = Some((batch, version));
+            selected = Some((batch, rank));
         }
-        Ok(selected)
+        Ok(selected.map(|(batch, (version, _))| (batch, version)))
     }
 }
 
@@ -239,13 +263,34 @@ impl Iterator for Rows {
     }
 }
 
+type VersionRow = Result<PhysicalRow<FrozenRowVersion>, storage::sstable::Error>;
+
+struct VersionStream {
+    rows: RowStream<PinnedTable>,
+    // Like Peekable, remember EOF and defer errors until the head is consumed.
+    // Only pulling a new head needs the shared scratch.
+    head: Option<Option<VersionRow>>,
+}
+
+impl VersionStream {
+    fn peek(&mut self, scratch: &mut RowScratch) -> Option<&VersionRow> {
+        self.head.get_or_insert_with(|| self.rows.next_version(scratch)).as_ref()
+    }
+
+    fn take_head(&mut self) -> VersionRow {
+        self.head.take().flatten().expect("peeked a version")
+    }
+}
+
 pub(crate) struct MixedRows {
-    streams: Vec<(PinnedTable, Peekable<storage::sstable::VersionRows<PinnedTable>>)>,
+    streams: Vec<(PinnedTable, VersionStream)>,
+    scratch: RowScratch,
     reverse: bool,
     range: crate::kv::Range,
     lease: Option<Arc<ReadPin>>,
     before: Option<(u64, u64)>,
-    buffered: std::vec::IntoIter<(u64, PhysicalRow)>,
+    key: Vec<u8>,
+    buffered: std::collections::btree_map::IntoValues<u64, (u64, PhysicalRow)>,
 }
 
 impl Iterator for MixedRows {
@@ -272,27 +317,29 @@ impl Rows {
 impl MixedRows {
     fn advance(&mut self, decisions: Option<&BTreeMap<TxId, Outcome>>) -> Result<Option<(u64, PhysicalRow)>, Error> {
         loop {
-            if let Some(row) = self.buffered.next() {
+            // Physical order is newest first. Consume the ordered winners directly.
+            let next = if self.reverse { self.buffered.next() } else { self.buffered.next_back() };
+            if let Some(row) = next {
                 return Ok(Some(row));
             }
             let mut key: Option<&Vec<u8>> = None;
             for (_, stream) in &mut self.streams {
-                if let Some(row) = stream.peek() {
-                    let Ok(row) = row else { return Err(Error::sstable(stream.next().unwrap().unwrap_err())) };
+                if let Some(row) = stream.peek(&mut self.scratch) {
+                    let Ok(row) = row else { return Err(Error::sstable(stream.take_head().unwrap_err())) };
                     if key.is_none_or(|old| if self.reverse { row.key > *old } else { row.key < *old }) {
                         key = Some(&row.key);
                     }
                 }
             }
-            let Some(key) = key.cloned() else { return Ok(None) };
+            let Some(key) = key else { return Ok(None) };
+            self.key.clone_from(key);
+            let mut single = None;
             let mut versions = BTreeMap::new();
             let tablet = self.streams[0].0.tablet();
             for (table, stream) in &mut self.streams {
-                while stream.peek().is_some_and(|row| row.as_ref().is_ok_and(|row| row.key == key)) {
-                    let row = stream.next().unwrap().map_err(Error::sstable)?;
+                while stream.peek(&mut self.scratch).is_some_and(|row| row.as_ref().is_ok_and(|row| row.key == self.key)) {
+                    let row = stream.take_head().map_err(Error::sstable)?;
                     let (version, sequence) = match row.version {
-                        FrozenRowVersion::Committed { version } => (version, u64::MAX),
-                        FrozenRowVersion::Resolved { version, sequence } => (version, sequence),
                         FrozenRowVersion::Pending { transaction, sequence } => {
                             let version = if let Some(lease) = &self.lease {
                                 match table.pending_visibility(&lease.overlay, transaction, sequence).map_err(Error::transaction)? {
@@ -314,25 +361,36 @@ impl MixedRows {
                             };
                             (version, sequence)
                         }
+                        stamp => stamp.committed_order().ok_or(Error::Corrupt)?,
                     };
                     if self.before.is_some_and(|(base_version, base_sequence)|
                         version > base_version || (version == base_version && sequence >= base_sequence)) {
                         continue;
                     }
-                    let mut encoded = super::row_prefix(tablet, &key);
+                    let mut encoded = super::row_prefix(tablet, &self.key);
                     encoded.extend_from_slice(&(!version).to_be_bytes());
                     let bounds = (self.range.start.as_ref().map(Vec::as_slice), self.range.end.as_ref().map(Vec::as_slice));
                     if !RangeBounds::<[u8]>::contains(&bounds, encoded.as_slice()) {
                         continue;
                     }
+                    // Delay allocating an ordered map until a second candidate
+                    // survives visibility and range checks for the same key.
+                    let candidate = (sequence, PhysicalRow { key: row.key, version, data: row.data });
+                    if let Some((first, winner)) = single.take() {
+                        versions.insert(first, winner);
+                    } else if versions.is_empty() {
+                        single = Some((version, candidate));
+                        continue;
+                    }
                     if versions.get(&version).is_none_or(|(previous, _)| sequence > *previous) {
-                        versions.insert(version, (sequence, PhysicalRow { key: row.key, version, data: row.data }));
+                        versions.insert(version, candidate);
                     }
                 }
             }
-            let mut rows: Vec<_> = versions.into_values().collect();
-            if !self.reverse { rows.reverse(); }
-            self.buffered = rows.into_iter();
+            if let Some((_, winner)) = single {
+                return Ok(Some(winner));
+            }
+            self.buffered = versions.into_values();
         }
     }
 }

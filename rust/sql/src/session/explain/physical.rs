@@ -85,12 +85,8 @@ fn assignment_term(
     // Storage assignment enforces the destination type. Display the
     // physical value expression including its own SQL conversions.
     let value = match expr.kind() {
-        AssignText { input, .. }
-        | AssignDecimal { input, .. }
-        | AssignFloating { input, .. }
-        | AssignCharacter { input, .. }
-        | AssignBinary { input, .. }
-        | AssignSqlValue { input, .. } => input,
+        Assign { operation: sql_function::assignment::Assignment::Integer(_), .. } => expr,
+        Assign { input, .. } => input,
         _ => expr,
     };
     expressions::term(access, value, slots, None, 0)

@@ -298,17 +298,23 @@ impl<'a> Reader<'a> {
         }
     }
 
-    pub(super) fn positions(&self, selection: Selection<'_>) -> Result<std::ops::Range<usize>> {
-        let Self::Encoded(block) = self else {
-            // The cursor applies both exact bounds to flat rows.
-            return Ok(0..self.row_count());
-        };
-        let count = block.row_count();
-        // Native SSTables store the full physical key in one binary column.
-        let bound = |key: &[u8], lower, start| {
+    pub(super) fn positions(
+        &self,
+        selection: Selection<'_>,
+        scratch: &mut Scratch,
+    ) -> Result<std::ops::Range<usize>> {
+        let count = self.row_count();
+        // Both storage formats order rows by the same physical binary key.
+        // A comparison borrows only this probe's key, never the next probe's.
+        let mut bound = |key: &[u8], lower, start| {
+            if matches!(self, Self::Encoded(block) if block.rowkey_column_count() == 0) {
+                return Err(Error::InvalidArgument);
+            }
             let range = RowRange::new(start, count)?;
-            block.find_rowkey_bound_by::<Error>(1, lower, range, |row| {
-                Ok(key.cmp(row.get(0)?.bytes()?))
+            super::micro_block::search_bound(lower, range, |id| {
+                scratch.reset();
+                let mut row = self.row(id, scratch)?;
+                Ok(key.cmp(row.cell(0)?.bytes()?))
             }).map(|bound| bound.row)
         };
         let (lo, hi) = match selection {

@@ -16,19 +16,21 @@ mod arrays;
 mod cursor;
 mod declarations;
 mod loops;
+mod size;
 use super::Oid;
 pub(super) use cursor::{Cursor, Open, Source};
 pub(super) use loops::{IntLoop, Jump, Loop, LoopKind, Query};
 use crate::syntax::{BlockAction, BlockExpr, BlockStatement};
 use sql_error::{Diagnostic, SqlState};
+use sql_spi::{ExpressionSite, ExpressionUse};
 use sql_types::SqlType;
-use std::{collections::BTreeSet, rc::Rc};
+use std::{cell::RefCell, collections::{BTreeMap, BTreeSet}, sync::Arc};
 
 pub(super) type Scope = Option<usize>;
 
 struct Binding {
     parent: Scope,
-    label: Option<Rc<str>>,
+    label: Option<Arc<str>>,
     name: String,
     slot: usize,
 }
@@ -60,7 +62,7 @@ impl Namespace {
         })
     }
 
-    fn bind(&mut self, scope: &mut Scope, label: &Option<Rc<str>>, name: String, slot: usize) {
+    fn bind(&mut self, scope: &mut Scope, label: &Option<Arc<str>>, name: String, slot: usize) {
         self.bind_alias(scope, label, name, slot);
         self.refnames.resize(self.types.len(), None);
         self.refnames[slot] = *scope;
@@ -69,7 +71,7 @@ impl Namespace {
     fn bind_alias(
         &mut self,
         scope: &mut Scope,
-        label: &Option<Rc<str>>,
+        label: &Option<Arc<str>>,
         name: String,
         slot: usize,
     ) {
@@ -116,6 +118,9 @@ pub(crate) struct ReturnSpec<'a> {
 }
 
 pub(crate) struct Program {
+    // None means the program depends on more than built-in type names.
+    pub(super) type_names: Option<Vec<(String, Oid)>>,
+    pub(super) expression_uses: Vec<ExpressionUse>,
     pub(super) namespace: Namespace,
     pub(super) found: usize,
     pub(super) inputs: usize,
@@ -148,14 +153,15 @@ pub(super) struct Local {
 }
 
 pub(super) struct Expression {
+    pub binding: Option<usize>,
     pub assignment: Option<Box<str>>,
     pub row: Option<Vec<bool>>,
-    pub sql: Vec<u8>,
+    pub sql: sql_spi::ExpressionSite,
     pub variable: Option<(usize, Option<String>)>,
 }
 
 pub(super) struct Statement {
-    pub line: usize,
+    pub location: sql_spi::StatementLocation,
     pub scope: Scope,
     pub action: Action,
 }
@@ -195,6 +201,11 @@ pub(super) struct Foreach {
     pub array: Expression,
 }
 
+pub(super) struct StaticSql {
+    pub source: Vec<u8>,
+    pub site: Option<usize>,
+}
+
 pub(super) enum Action {
     Transaction {
         commit: bool,
@@ -225,10 +236,10 @@ pub(super) enum Action {
         path: Option<Box<AssignmentPath>>,
         value: Expression,
     },
-    Perform(Vec<u8>),
+    Perform(StaticSql),
     Sql {
         into: Option<IntoTarget>,
-        source: Vec<u8>,
+        sql: StaticSql,
     },
     Raise(Box<super::raise::Raise>),
     Rethrow,
@@ -244,10 +255,32 @@ pub(super) enum Action {
     ReturnNext(Option<Expression>),
     ReturnQuery(Query),
     Return(Option<Expression>),
-    Null,
+}
+
+// Only the compiler needs the map. The first occurrence can become
+// repeatable when we see the same SQL later in the same lexical scope.
+#[derive(Default)]
+struct ExpressionBindings {
+    sites: BTreeMap<(Scope, Vec<u8>), (usize, ExpressionSite)>,
+    uses: Vec<ExpressionUse>,
+}
+
+impl ExpressionBindings {
+    fn register(&mut self, scope: Scope, sql: Vec<u8>, in_loop: bool) -> (usize, ExpressionSite) {
+        let (index, site) = self.sites.entry((scope, sql))
+            .and_modify(|(index, _)| self.uses[*index] = ExpressionUse::Repeated)
+            .or_insert_with_key(|(_, sql)| {
+                let index = self.uses.len();
+                self.uses.push(if in_loop { ExpressionUse::Repeated } else { ExpressionUse::Once });
+                (index, ExpressionSite::new(sql))
+            });
+        (*index, site.clone())
+    }
 }
 
 struct Compiler<'a, 'b> {
+    type_names: Option<Vec<(String, Oid)>>,
+    expressions: RefCell<ExpressionBindings>,
     resolver: &'b dyn sql_spi::TypeCatalog,
     source: &'a [u8],
     name: &'a str,
@@ -260,6 +293,16 @@ struct Compiler<'a, 'b> {
 }
 
 impl Program {
+    pub(super) fn types_match(&self, resolver: &dyn sql_spi::TypeCatalog) -> error::Result<bool> {
+        let Some(names) = &self.type_names else { return Ok(false) };
+        for (name, oid) in names {
+            if resolver.type_oid(None, name)? != Some(*oid) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     pub(crate) fn compile(
         resolver: &dyn sql_spi::TypeCatalog,
         source: &[u8],
@@ -295,7 +338,7 @@ impl Program {
         let block = crate::syntax::parse(source)?;
         let mut namespace = Namespace::default();
         let mut scope = None;
-        let label = Some(Rc::from(name));
+        let label = Some(Arc::from(name));
         let result = spec.ty;
         let mut outputs = Vec::with_capacity(spec.outputs.len());
         namespace.types.extend(types.iter().map(SqlType::oid));
@@ -345,6 +388,8 @@ impl Program {
         namespace.types.push(Oid::BOOL);
         namespace.bind(&mut scope, &label, "found".into(), found);
         let mut compiler = Compiler {
+            type_names: Some(Vec::new()),
+            expressions: Default::default(),
             resolver,
             source,
             name,
@@ -384,6 +429,10 @@ impl Program {
             }
         }
         Ok(Self {
+            type_names: compiler.type_names.filter(|_| {
+                compiler.namespace.types.iter().all(|ty| ty.as_builtin().is_some())
+            }),
+            expression_uses: compiler.expressions.into_inner().uses,
             namespace: compiler.namespace,
             print_strict_params,
             variable_conflict,
@@ -395,7 +444,7 @@ impl Program {
         })
     }
 
-    pub(crate) fn stored_expression(&self) -> Option<sql_spi::Projection> {
+    fn projected_return(&self) -> Option<(&Expression, &[Statement])> {
         if self.namespace.has_aliases
             || !self.root.locals.is_empty()
             || !self.root.handlers.is_empty()
@@ -406,6 +455,11 @@ impl Program {
         let Action::Return(Some(expr)) = &last.action else {
             return None;
         };
+        Some((expr, prior))
+    }
+
+    pub(crate) fn stored_expression(&self) -> Option<sql_spi::Projection> {
+        let (expr, prior) = self.projected_return()?;
         let mut assertions = Vec::new();
         let mut notices = Vec::new();
         for statement in prior {
@@ -416,8 +470,8 @@ impl Program {
                 // The standalone evaluator checks assertions before emitting notices.
                 Action::Assert { condition, message } if notices.is_empty() => {
                     assertions.push(sql_spi::Assertion {
-                        condition: condition.sql.clone(),
-                        message: message.as_ref().map(|expr| expr.sql.clone()),
+                        condition: condition.sql.to_vec(),
+                        message: message.as_ref().map(|expr| expr.sql.to_vec()),
                     });
                 }
                 _ => return None,
@@ -425,7 +479,7 @@ impl Program {
         }
         let sql = match (&expr.row, expr.sql.strip_prefix(b"SELECT ")) {
             (Some(_), Some(fields)) => [b"SELECT ROW(".as_slice(), fields, b")"].concat(),
-            _ => expr.sql.clone(),
+            _ => expr.sql.to_vec(),
         };
         Some(sql_spi::Projection::Scalar { sql, assertions, notices })
     }
@@ -448,7 +502,7 @@ impl Compiler<'_, '_> {
     }
 
     fn block(&mut self, block: crate::syntax::Block, mut scope: Scope) -> error::Result<Block> {
-        let label = block.label.map(Rc::from);
+        let label = block.label.map(Arc::from);
         self.enter_label(block.offset, &label, false);
         let locals = self.declarations(block.declarations, &mut scope, &label)?;
         let body = self.statements(block.body, scope)?;
@@ -519,7 +573,17 @@ impl Compiler<'_, '_> {
             sql.extend_from_slice(self.source[expr.span.start..expr.span.end].trim_ascii_end());
             None
         };
+        // Each occurrence still evaluates and reports its own source
+        // location. Direct variable reads and rows never bind a scalar.
+        let (binding, sql) = if variable.is_none() && row.is_none() {
+            let in_loop = self.labels.iter().any(|label| label.is_loop);
+            let (index, site) = self.expressions.borrow_mut().register(scope, sql, in_loop);
+            (Some(index), site)
+        } else {
+            (None, ExpressionSite::new(&sql))
+        };
         Expression {
+            binding,
             assignment: None,
             sql,
             row,
@@ -544,11 +608,18 @@ impl Compiler<'_, '_> {
         sql.extend_from_slice(&self.source[start..end]);
         sql.extend_from_slice(b"\n)");
         Expression {
+            binding: None,
             assignment: None,
-            sql,
+            sql: ExpressionSite::new(&sql),
             row: None,
             variable: None,
         }
+    }
+
+    fn static_sql(&self, offset: usize, source: Vec<u8>) -> StaticSql {
+        // A source offset distinguishes statements even on the same line.
+        let site = self.labels.iter().any(|label| label.is_loop).then_some(offset);
+        StaticSql { source, site }
     }
 
     fn statements(
@@ -682,7 +753,7 @@ impl Compiler<'_, '_> {
                 }
                 BlockAction::Sql { into, source } => Action::Sql {
                     into: into.map(destination).transpose()?,
-                    source,
+                    sql: self.static_sql(offset, source),
                 },
                 BlockAction::Raise {
                     level,
@@ -713,7 +784,7 @@ impl Compiler<'_, '_> {
                     condition: self.expression(condition, scope),
                     message: message.map(|expr| self.expression(expr, scope)),
                 },
-                BlockAction::Perform(source) => Action::Perform(source),
+                BlockAction::Perform(source) => Action::Perform(self.static_sql(offset, source)),
                 BlockAction::Execute { query, into, using } => Action::Execute {
                     query: self.expression(query, scope),
                     into: into.map(destination).transpose()?,
@@ -809,10 +880,13 @@ impl Compiler<'_, '_> {
                     }
                     Action::Return(value.map(|expr| self.expression(expr, scope)))
                 }
-                BlockAction::Null => Action::Null,
+                BlockAction::Null => continue,
             };
             statements.push(Statement {
-                line,
+                location: sql_spi::StatementLocation {
+                    line,
+                    label: action.label(),
+                },
                 scope,
                 action,
             });

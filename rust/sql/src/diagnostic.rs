@@ -158,7 +158,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
         return Ok(physical_expr::interruption_diagnostic(*reason));
     }
     if let Some(assignment) = error.downcast_ref::<physical_expr::AssignmentDiagnostic>() {
-        return Ok(assignment.diagnostic());
+        return Ok(physical_expr::assignment_diagnostic(*assignment));
     }
     if let Some(failure) = engine::transaction_failure(&error) {
         let report = transaction(failure);
@@ -925,7 +925,7 @@ pub(crate) fn with_assignment_columns(
     else {
         return error;
     };
-    let mut diagnostic = assignment.diagnostic();
+    let mut diagnostic = physical_expr::assignment_diagnostic(*assignment);
     diagnostic.table = Some(name.to_string());
     diagnostic.column = Some(String::from_utf8_lossy(&column.name).into_owned());
     let base = column.column_type.sql_type.base_type();

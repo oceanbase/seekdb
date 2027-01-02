@@ -189,9 +189,11 @@ impl DurableApply {
         if state.pending_apply.remove(&self.receipt.lsn).is_none() {
             return Err(Error::Invalid);
         }
-        for receipt in preceding {
+        // Drop the stream references and batch allocation after unlocking.
+        for receipt in &preceding {
             state.pending_apply.remove(&receipt.receipt.lsn);
         }
+        drop(state);
         Ok(())
     }
 }
@@ -824,7 +826,7 @@ impl Stream {
     /// The worker can batch their writes and each record keeps its own apply receipt.
     pub fn submit_owned_batch_for_apply(&self, records: Vec<Vec<u8>>) -> Result<TrackedAppendBatch> {
         let bytes = self.validate_batch(&records)?;
-        let mut queue = self.lock_append_admission(records.len(), bytes)?;
+        let (turn, mut queue) = self.lock_append_admission(records.len(), bytes)?;
         let mut state = self.lock()?;
         state.check_writable()?;
         self.ensure_worker(&mut queue)?;
@@ -838,6 +840,7 @@ impl Stream {
             });
         }
         drop(queue);
+        drop(turn);
         self.inner.append_changed.notify_one();
         Ok(TrackedAppendBatch { preceding: positions, last, inner: Arc::clone(&self.inner) })
     }
@@ -862,7 +865,7 @@ impl Stream {
             return Err(Error::Invalid);
         }
         let bytes = self.validate_batch(&records)?;
-        let mut queue = self.lock_append_admission(records.len(), bytes)?;
+        let (turn, mut queue) = self.lock_append_admission(records.len(), bytes)?;
         let mut first = if queue.unassigned_from.is_none() {
             let state = self.lock()?;
             state.check_writable()?;
@@ -889,6 +892,7 @@ impl Stream {
             receipt: None,
         }));
         drop(queue);
+        drop(turn);
         self.inner.append_changed.notify_one();
         Ok(())
     }
@@ -988,7 +992,7 @@ impl Stream {
         };
         let bytes_len = payload.len();
         let completion = (!matches!(kind, AppendKind::Submit)).then(|| Arc::new(AppendCompletion::default()));
-        let mut queue = self.lock_append_admission(1, bytes_len)?;
+        let (turn, mut queue) = self.lock_append_admission(1, bytes_len)?;
         let mut state = self.lock()?;
         state.check_writable()?;
         self.ensure_worker(&mut queue)?;
@@ -1008,15 +1012,21 @@ impl Stream {
             bytes_len,
         });
         drop(queue);
+        drop(turn);
         self.inner.append_changed.notify_one();
         Ok((result, completion))
     }
 
-    fn lock_append_admission(&self, count: usize, bytes: usize) -> Result<MutexGuard<'_, AppendQueue>> {
-        // Keep a single producer waiting for space. The WAL worker and
-        // fencing operations only need the queue mutex, never this gate.
+    // Keep one producer waiting for space. Hand its turn to the next
+    // submitter only after releasing the queue, so the newly woken thread
+    // doesn't immediately block again. Workers and fencing use only the queue.
+    fn lock_append_admission(
+        &self,
+        count: usize,
+        bytes: usize,
+    ) -> Result<(MutexGuard<'_, ()>, MutexGuard<'_, AppendQueue>)> {
         let epoch = self.inner.local_append_epoch.load(Ordering::Acquire);
-        let _producer = self.inner.producer.lock().map_err(|_| Error::Io)?;
+        let turn = self.inner.producer.lock().map_err(|_| Error::Io)?;
         let mut queue = self.lock_appends()?;
         loop {
             if self.inner.appends_closed.load(Ordering::Acquire) {
@@ -1030,7 +1040,7 @@ impl Stream {
             }
             queue = self.inner.append_space.wait(queue).map_err(|_| Error::Io)?;
         }
-        Ok(queue)
+        Ok((turn, queue))
     }
 
     fn ensure_worker(&self, queue: &mut AppendQueue) -> Result<()> {

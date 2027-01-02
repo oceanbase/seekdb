@@ -15,9 +15,8 @@
 //! Per-execution bindings and services for expression evaluation.
 
 use crate::{
-    AssignmentDiagnostic, AssignmentMode, AssignmentSite, Error, ExecControl, ExpressionState,
+    AssignmentMode, AssignmentSite, Error, ExecControl, ExpressionState,
 };
-use charset::CharacterSet;
 use sql_function::FunctionContext;
 use values::ScalarValue;
 
@@ -34,15 +33,10 @@ pub struct EvalContext<'a> {
     pub assignment_mode: AssignmentMode,
     pub assignment_site: Option<AssignmentSite>,
     pub control: ExecControl<'a>,
+    pub interrupt_poll: Option<&'a crate::InterruptPoll>,
 }
 
-pub enum Warning<'a> {
-    InvalidEncoding {
-        charset: CharacterSet,
-        suffix: &'a [u8],
-    },
-    Assignment(AssignmentDiagnostic),
-}
+pub use sql_function::assignment::Warning;
 
 pub fn with_standalone_context<R>(run: impl FnOnce(EvalContext<'_>) -> R) -> R {
     sql_function::with_standalone_context(|functions| {
@@ -55,6 +49,15 @@ pub fn with_standalone_context<R>(run: impl FnOnce(EvalContext<'_>) -> R) -> R {
 }
 
 impl<'a> EvalContext<'a> {
+    pub(crate) fn assignment(&self) -> sql_function::assignment::AssignmentContext<'a> {
+        sql_function::assignment::AssignmentContext {
+            assignment_site: self.assignment_site,
+            assignment_mode: self.assignment_mode,
+            warning: self.warning,
+        }
+    }
+
+    #[inline]
     pub fn new(
         functions: FunctionContext<'a>,
         state: &'a ExpressionState,
@@ -64,6 +67,7 @@ impl<'a> EvalContext<'a> {
             functions,
             state,
             control,
+            interrupt_poll: None,
             generic_plan: false,
             outer: None,
             notice: None,
@@ -83,6 +87,7 @@ impl<'a> EvalContext<'a> {
     {
         EvalContext {
             control: *control,
+            interrupt_poll: None,
             functions: FunctionContext {
                 control,
                 ..self.functions
@@ -91,8 +96,16 @@ impl<'a> EvalContext<'a> {
         }
     }
 
-    pub fn check_iteration(self, index: usize) -> Result<(), Error> {
-        if index.is_multiple_of(64) {
+    pub(super) const CHECK_INTERVAL: usize = 64;
+
+    #[inline]
+    pub fn check_iteration(&self, index: usize) -> Result<(), Error> {
+        if index == 0 {
+            if let Some(poll) = self.interrupt_poll {
+                return poll.check(&self.control).map_err(Error::Interrupted);
+            }
+        }
+        if index.is_multiple_of(Self::CHECK_INTERVAL) {
             self.control.check().map_err(Error::Interrupted)?;
         }
         Ok(())
