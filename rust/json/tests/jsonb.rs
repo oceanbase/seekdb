@@ -278,6 +278,15 @@ fn numeric_expansion_preserves_scale_and_both_precision_limits() {
         text(input).unwrap(),
         "[0, 0.000, 0.00, 0.00000, 1234.500, 0.123, -45.00, 9007199254740993, 10000]"
     );
+    for len in [20, 21] {
+        let digits = "9".repeat(len);
+        for integer in [digits.clone(), format!("-{digits}")] {
+            assert_eq!(text(&integer).unwrap(), integer);
+        }
+    }
+    for invalid in ["-", "01", "-00", "+0", "1.", "1e-"] {
+        assert!(text(invalid).is_err(), "{invalid}");
+    }
     let largest = "9".repeat(131_072);
     assert_eq!(text(&largest).unwrap(), largest);
     assert_eq!(
@@ -401,7 +410,7 @@ fn equality_keys_match_jsonb_comparison_across_scales_and_container_boundaries()
 #[test]
 fn sql_scalars_and_parsed_json_share_a_canonical_binary_image() {
     use jsonb::{Scalar, ScalarBuilder};
-    for n in [0, 1, 31, 32, 33, 300] {
+    for n in [0, 1, 2, 3, 4, 5, 31, 32, 33, 300] {
         let keys: Vec<_> = (0..n).map(|i| format!("雪\n{i}")).collect();
         let mut fields = Vec::new();
         let mut builder = ScalarBuilder::default();

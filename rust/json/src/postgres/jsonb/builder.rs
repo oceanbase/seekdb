@@ -24,6 +24,7 @@ use crate::postgres::{
     syntax::{self, Event},
     write_number,
 };
+use smallvec::SmallVec;
 use std::borrow::Cow;
 
 pub fn encode(input: &str) -> Result<Vec<u8>, Error> {
@@ -56,6 +57,9 @@ impl<'a> ScalarBuilder<'a> {
     pub fn push(&mut self, key: Option<&'a str>, value: Scalar<'a>) -> Result<(), Error> {
         use std::io::Write;
         let b = &mut self.0;
+        if b.bytes.is_empty() {
+            b.bytes.reserve(32);
+        }
         if let Some(key) = key {
             if key.contains('\0') {
                 return Err(Error::NullCharacter);
@@ -108,8 +112,9 @@ struct Builder<'a> {
     bytes: Vec<u8>,
     pieces: Vec<Piece>,
     values: Vec<Chain>,
-    keys: Vec<Cow<'a, str>>,
-    fields: Vec<(Cow<'a, str>, Chain)>,
+    // Small objects keep keys and their sort workspace inline.
+    keys: SmallVec<[Cow<'a, str>; 4]>,
+    fields: SmallVec<[(Cow<'a, str>, Chain); 4]>,
     scratch: String,
 }
 
@@ -139,9 +144,19 @@ impl<'a> Builder<'a> {
                     "false" => self.bytes.push(FALSE),
                     _ => {
                         self.bytes.push(NUMBER);
-                        self.scratch.clear();
-                        write_number(raw, &mut self.scratch)?;
-                        self.bytes.extend_from_slice(self.scratch.as_bytes());
+                        // The lexer has already rejected leading zeroes and
+                        // bare signs. Only negative zero needs normalization
+                        // for a short integer. Keep Numeric's full range and
+                        // scale checks for longer or non-integral spellings.
+                        let digits = raw.strip_prefix('-').unwrap_or(raw);
+                        if digits.len() <= 20 && digits.as_bytes().iter().all(u8::is_ascii_digit) {
+                            let integer = if raw == "-0" { "0" } else { raw };
+                            self.bytes.extend_from_slice(integer.as_bytes());
+                        } else {
+                            self.scratch.clear();
+                            write_number(raw, &mut self.scratch)?;
+                            self.bytes.extend_from_slice(self.scratch.as_bytes());
+                        }
                     }
                 }
                 self.seal();
@@ -213,8 +228,10 @@ impl<'a> Builder<'a> {
         if children >= SIZED_CONTAINER {
             self.bytes.extend_from_slice(&size(text_len)?);
         }
-        for (key, _) in self.fields.drain(..) {
-            self.bytes.extend_from_slice(key.as_bytes());
+        if object {
+            for (key, _) in self.fields.drain(..) {
+                self.bytes.extend_from_slice(key.as_bytes());
+            }
         }
         let mut chain = self.piece();
         chain.text_len = text_len;
@@ -227,7 +244,7 @@ impl<'a> Builder<'a> {
         Ok(())
     }
 
-    fn finish(self) -> Result<Vec<u8>, Error> {
+    fn finish(&self) -> Result<Vec<u8>, Error> {
         let [root] = self.values.as_slice() else {
             return Err(Error::Syntax);
         };
