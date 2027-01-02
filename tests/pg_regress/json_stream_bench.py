@@ -91,7 +91,7 @@ SELECT jsonb_agg(i ORDER BY i), '$[*]?(@ > 3)'::jsonpath FROM generate_series(1,
         setup, queries, _ = storage_workload(args.items)
     elif args.workload == "first":
         # Hold document I/O fixed across a length control, terminal
-        # wildcard and a filter that still needs the full visitor.
+        # wildcard and filters matching at different positions.
         setup += """CREATE TABLE json_stream_members(doc jsonb, path jsonpath);
 INSERT INTO json_stream_members
 SELECT jsonb_build_object('a', jsonb_build_object('n', i)), '$.a.n'::jsonpath
@@ -103,6 +103,11 @@ FROM generate_series(1,2048) s(i);
             "wildcard": ("SELECT jsonb_path_query_first(doc, '$[*]') FROM json_stream_sample", 1),
             "exists": ("SELECT jsonb_path_exists(doc, 'strict $[*]') FROM json_stream_sample", "t"),
             "filtered": ("SELECT jsonb_path_query_first(doc, path) FROM json_stream_sample", 4),
+            "late": (
+                f"SELECT jsonb_path_query_first(doc, '$[*]?(@ == {args.items})') FROM json_stream_sample",
+                args.items,
+            ),
+            "absent": ("SELECT jsonb_path_query_first(doc, '$[*]?(@ < 0)') IS NULL FROM json_stream_sample", "t"),
             "stored": ("SELECT sum(jsonb_path_query_first(doc, path)::int) FROM json_stream_members", total),
             "constant": ("SELECT sum(jsonb_path_query_first(doc, '$.a.n')::int) FROM json_stream_members", total),
         }
