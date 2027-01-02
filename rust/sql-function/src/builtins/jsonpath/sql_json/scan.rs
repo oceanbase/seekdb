@@ -244,19 +244,23 @@ pub(in crate::builtins::jsonpath) fn filtered_array(
     }
     let mut indices = Vec::new();
     let mut held = exec.reserve(0)?;
-    while branch.next_terminal(array, code, exec.context)?.is_some() {
-        exec.check()?;
+    let stopped = branch.scan_matches(array, code, exec.context, |index, _| {
         if exec.available.get() < size_of::<u32>() {
-            return Ok(None);
+            return Ok(true);
         }
         held.add(size_of::<u32>())?;
-        indices.push((branch.indices.start - 1) as u32);
-    }
-    if !branch.indices.is_empty() {
+        indices.push(index as u32);
+        Ok(false)
+    })?;
+    if stopped || !branch.indices.is_empty() {
         return Ok(None);
     }
-    let bytes = array.select_elements(&indices, exec.available.get()).map_err(invalid)?;
-    bytes.map(|b| Ok(ScalarValue::from_json_storage(Oid::JSONB, b)?)).transpose()
+    let bytes = array
+        .select_elements(&indices, exec.available.get())
+        .map_err(invalid)?;
+    bytes
+        .map(|b| Ok(ScalarValue::from_json_storage(Oid::JSONB, b)?))
+        .transpose()
 }
 
 enum Child<'a> {
@@ -304,13 +308,34 @@ impl Branch {
         if !self.has_terminal() {
             return Ok(None);
         }
+        if matches!(self.tail, Tail::Emit) {
+            return self.take_child(parent).map(Some);
+        }
+        let mut found = None;
+        self.scan_matches(parent, code, ctx, |_, child| {
+            found = Some(child);
+            Ok(true)
+        })?;
+        Ok(found)
+    }
+
+    // Resolve the literal once per scan. A consumer can stop at its first
+    // match or consume the entire homogeneous prefix in one call.
+    #[inline]
+    fn scan_matches<'a>(
+        &mut self,
+        parent: Document<'a>,
+        code: &[u8],
+        ctx: FunctionContext<'_>,
+        mut emit: impl FnMut(usize, Document<'a>) -> Result<bool>,
+    ) -> Result<bool> {
         let Tail::Compare {
             op,
             fields,
             literal,
         } = &self.tail
         else {
-            return self.take_child(parent).map(Some);
+            return Err(Error::InvalidProgram);
         };
         let rhs = charset::decode_utf8(code.get(literal.clone()).ok_or(Error::InvalidProgram)?)
             .map_err(|_| Error::InvalidText)?;
@@ -333,14 +358,14 @@ impl Branch {
                 .ok_or(Error::InvalidProgram)?;
             let matched = predicate::compare_scalars(op, lhs, rhs)?;
             self.indices.start += 1;
-            if matched {
-                return Ok(Some(child));
+            if matched && emit(index, child)? {
+                return Ok(true);
             }
             if index.is_multiple_of(64) {
                 ctx.control.check()?;
             }
         }
-        Ok(None)
+        Ok(false)
     }
 
     fn next_child<'a>(
