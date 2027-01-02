@@ -1,3 +1,11 @@
 --disable_query_log
 select '9'::jsonb < '10' as lt, '2'::jsonb <= '2.0' as le, 'true'::jsonb > '100' as gt, '[]'::jsonb >= 'null' as ge, jsonb_cmp('{}','[]');
 select replace(jsonb_pretty('{"a":[{},[],2.30],"zz":"a, b{}"}'), E'\n', '|') as pretty;
+create table ordered_docs(id int primary key, a jsonb, b jsonb);
+insert into ordered_docs values
+ (1,'"a"','"A"'),(2,'{"z":0}','{"aa":0}'),(3,'["\n"]','["A"]'),
+ (4,'[[]]','[null]'),(5,'[]','null'),(6,'[-12.30,2]','[-12.3,2.000]'),
+ (7,'{"a":1,"b":0}','{"a":1.00,"b":1}'),(8,'"ab"','"abcdef"'),(9,NULL,'0');
+select id,jsonb_cmp(a,b) as cmp,a=b as eq,a<b as lt from ordered_docs order by id;
+select id from ordered_docs order by a desc nulls first,id;
+drop table ordered_docs;

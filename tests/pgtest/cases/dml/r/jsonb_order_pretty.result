@@ -2,3 +2,23 @@ lt	le	gt	ge	jsonb_cmp
 t	t	t	f	1
 pretty
 {|    "a": [|        {|        },|        [|        ],|        2.30|    ],|    "zz": "a, b{}"|}
+id	cmp	eq	lt
+1	32	f	f
+2	25	f	f
+3	-55	f	t
+4	1	f	f
+5	-1	f	t
+6	0	t	f
+7	-1	f	t
+8	-1	f	t
+9	NULL	NULL	NULL
+id
+9
+7
+2
+6
+4
+3
+8
+1
+5
