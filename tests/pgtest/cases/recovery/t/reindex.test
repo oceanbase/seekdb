@@ -43,3 +43,53 @@ SELECT id FROM events WHERE v=22;
 --error 23505
 INSERT INTO events VALUES(4,22);
 DROP TABLE events;
+
+CREATE TABLE re_tree(region int, id int, note text) PARTITION BY LIST(region);
+CREATE TABLE re_branch PARTITION OF re_tree FOR VALUES IN (1) PARTITION BY RANGE(id);
+CREATE TABLE re_leaf PARTITION OF re_branch DEFAULT;
+CREATE TABLE re_other PARTITION OF re_tree DEFAULT;
+ALTER TABLE re_tree ADD PRIMARY KEY(region,id);
+CREATE UNIQUE INDEX re_note ON re_leaf(note);
+INSERT INTO re_tree VALUES (1,1,'one'),(2,1,'other');
+--error 0A000
+REINDEX INDEX re_branch_pkey;
+--let $base = `SELECT pg_relation_filenode('re_leaf'::regclass)`
+BEGIN;
+REINDEX INDEX re_leaf_pkey;
+if ($base == `SELECT pg_relation_filenode('re_leaf'::regclass)`) {
+  --die leaf root was not replaced inside the transaction
+}
+INSERT INTO re_leaf VALUES (1,2,'aborted');
+ROLLBACK;
+if ($base != `SELECT pg_relation_filenode('re_leaf'::regclass)`) {
+  --die rollback failed to restore the leaf root
+}
+BEGIN ISOLATION LEVEL SERIALIZABLE;
+INSERT INTO re_tree VALUES (1,2,'two');
+REINDEX INDEX public.re_leaf_pkey;
+UPDATE re_leaf SET note='updated' WHERE region=1 AND id=1;
+COMMIT;
+--let $published = `SELECT pg_relation_filenode('re_leaf'::regclass)`
+if ($published == $base) {
+  --die commit failed to publish a new leaf root
+}
+-- A crash must discard a second, uncommitted replacement.
+BEGIN;
+DELETE FROM re_leaf WHERE id=2;
+REINDEX INDEX re_leaf_pkey;
+--kill
+--start
+if ($published != `SELECT pg_relation_filenode('re_leaf'::regclass)`) {
+  --die recovery lost the published leaf root
+}
+SELECT region,id,note FROM re_tree ORDER BY region,id;
+SET enable_seqscan=off;
+SELECT id FROM re_leaf WHERE note='updated';
+RESET enable_seqscan;
+--error 23505
+INSERT INTO re_tree VALUES (1,1,'dup');
+--error 23505
+INSERT INTO re_leaf VALUES (1,3,'two');
+INSERT INTO re_tree VALUES (1,3,'three');
+SELECT id,note FROM re_leaf ORDER BY id;
+DROP TABLE re_tree;

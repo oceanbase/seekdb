@@ -36,7 +36,7 @@ REINDEX TABLE re_parent;
 --error 0A000
 REINDEX INDEX re_parent_pkey;
 --error 0A000
-REINDEX INDEX re_child_pkey;
+REINDEX INDEX CONCURRENTLY re_child_pkey;
 --error 0A000
 REINDEX INDEX CONCURRENTLY re_ix;
 --let $leaf = `SELECT indexrelid FROM pg_index WHERE indrelid='re_child'::regclass AND NOT indisprimary`
@@ -46,8 +46,90 @@ if ($old_file == `SELECT pg_relation_filenode($leaf)`) {
   --die REINDEX did not rebuild the secondary index on the partition
 }
 SELECT i FROM re_parent ORDER BY i;
+
+CREATE TABLE re_sibling PARTITION OF re_parent FOR VALUES FROM (10) TO (20);
+INSERT INTO re_parent VALUES (11);
+-- The clustered key shares the leaf's storage. Check the table filenode
+-- and the dependent expression index separately from their catalog OIDs.
+--let $base = `SELECT pg_relation_filenode('re_child'::regclass)`
+--let $pk = `SELECT indexrelid FROM pg_index WHERE indrelid='re_child'::regclass AND indisprimary`
+--let $old_file = `SELECT pg_relation_filenode($leaf)`
+--let $sibling = `SELECT pg_relation_filenode('re_sibling'::regclass)`
+--let $other = `SELECT indexrelid FROM pg_index WHERE indrelid='re_sibling'::regclass AND NOT indisprimary`
+--let $other_file = `SELECT pg_relation_filenode($other)`
+PREPARE add_leaf(int) AS INSERT INTO re_child VALUES ($1);
+CREATE ROLE re_reader;
+GRANT SELECT ON re_child TO re_reader;
+SET ROLE re_reader;
+--error 42501
+REINDEX INDEX re_child_pkey;
+RESET ROLE;
+GRANT MAINTAIN ON re_child TO re_reader;
+SET ROLE re_reader;
+REINDEX INDEX re_child_pkey;
+RESET ROLE;
+if ($base == `SELECT pg_relation_filenode('re_child'::regclass)`) {
+  --die leaf storage was not rebuilt
+}
+if ($pk != `SELECT indexrelid FROM pg_index WHERE indrelid='re_child'::regclass AND indisprimary`) {
+  --die primary key identity changed
+}
+if ($old_file != `SELECT pg_relation_filenode($leaf)`) {
+  --die primary rebuild changed the secondary index
+}
+if ($sibling != `SELECT pg_relation_filenode('re_sibling'::regclass)`) {
+  --die sibling storage changed
+}
+if ($other_file != `SELECT pg_relation_filenode($other)`) {
+  --die sibling index changed
+}
+SELECT i FROM re_child ORDER BY i;
+SELECT i FROM re_parent ORDER BY i;
+--error 23505
+INSERT INTO re_parent VALUES (4);
+EXECUTE add_leaf(6);
+DEALLOCATE add_leaf;
+SET enable_seqscan=off;
+SELECT i FROM re_child WHERE i>1 AND i+1=7;
+RESET enable_seqscan;
+
+-- An unfinished concurrent index must keep its write-only root. A primary
+-- rebuild must not evaluate its invalid expression or publish it.
+--error 22012
+CREATE INDEX CONCURRENTLY re_bad ON re_child ((1/(i-5)));
+--let $bad_file = `SELECT pg_relation_filenode('re_bad'::regclass)`
+REINDEX INDEX re_child_pkey;
+if ($bad_file != `SELECT pg_relation_filenode('re_bad'::regclass)`) {
+  --die primary rebuild replaced the write-only index
+}
+SELECT indisvalid FROM pg_index WHERE indexrelid='re_bad'::regclass;
+--error 22012
+REINDEX INDEX re_bad;
+SELECT i FROM re_child ORDER BY i;
+DROP INDEX re_bad;
+--error 23505
+INSERT INTO re_child VALUES (5);
+SELECT i FROM re_sibling;
 DROP TABLE re_parent;
+DROP ROLE re_reader;
 CREATE TABLE deferred_key(i int PRIMARY KEY DEFERRABLE);
 --error 0A000
 REINDEX INDEX deferred_key_pkey;
 DROP TABLE deferred_key;
+
+-- A deferrable primary key has its own storage, independent of the heap.
+CREATE TABLE re_deferred(i int PRIMARY KEY DEFERRABLE) PARTITION BY RANGE(i);
+CREATE TABLE re_default PARTITION OF re_deferred DEFAULT;
+INSERT INTO re_deferred VALUES (1);
+--let $base = `SELECT pg_relation_filenode('re_default'::regclass)`
+--let $old_file = `SELECT pg_relation_filenode('re_default_pkey'::regclass)`
+REINDEX INDEX re_default_pkey;
+if ($base != `SELECT pg_relation_filenode('re_default'::regclass)`) {
+  --die deferred key rebuild replaced the heap
+}
+if ($old_file == `SELECT pg_relation_filenode('re_default_pkey'::regclass)`) {
+  --die deferred key was not rebuilt
+}
+--error 23505
+INSERT INTO re_deferred VALUES (1);
+DROP TABLE re_deferred;

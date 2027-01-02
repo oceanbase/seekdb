@@ -29,6 +29,16 @@ impl TableEdit {
         &self.table
     }
 
+    /// Deferred primary keys have their own tablet, just like secondary indexes.
+    pub fn is_clustered_index(&self, id: Oid) -> bool {
+        self.table.primary_index_oid == Some(id)
+    }
+
+    pub fn replace_primary_root(&mut self, root: TabletId) -> Result<TabletId, Error> {
+        self.advance_index_revision()?;
+        Ok(std::mem::replace(&mut self.table.tablet, root))
+    }
+
     pub fn require_identity(&self, expected: RelationVersion) -> Result<(), Error> {
         if self.table.version() != expected {
             return Err(Error::Transaction(error::transaction::Failure::StaleSchema));

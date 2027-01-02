@@ -683,11 +683,30 @@ impl Relation {
         &self.indexes[..self.readable_indexes]
     }
 
+    // A clustered REINDEX replaces the heap itself. An older snapshot
+    // cannot fall back to scanning the new tablet: it would look empty.
+    pub(crate) fn require_visible_primary(&self, view: Reader<'_>) -> Result<()> {
+        if self.primary_index_oid.is_none() || self.revision == self.prepared_revision {
+            return Ok(());
+        }
+        let Some(old) = view.get::<Class>(self.oid())? else { return Ok(()) };
+        // A clustered rebuild advances the index revision and changes the
+        // root. The snapshot may predate ATTACH, when the table stood alone.
+        let index_revisions = self.revision.get() - self.prepared_revision.get();
+        if u64::try_from(old._index_revisions)? < index_revisions
+            && view.db.tablet(old.relfilenode) != self.leaf()?.base.tablet
+        {
+            return Err(Error::Transaction(error::transaction::Failure::StaleSchema));
+        }
+        Ok(())
+    }
+
     // A build can include its owner's earlier changes. Readers pinned
     // before publication need the old heap, even if the new index's build
     // marker predates their snapshot. REINDEX keeps the OID but swaps roots.
     pub(crate) fn restrict_scan_indexes(&mut self, view: Reader<'_>) -> Result<()> {
         if self.oid() < Oid(crate::FIRST) { return Ok(()); }
+        self.require_visible_primary(view)?;
         for (slot, index) in self.indexes().iter().enumerate() {
             let target = &self.leaf()?.indexes[slot];
             if target.tablet == self.leaf()?.base.tablet { continue; }

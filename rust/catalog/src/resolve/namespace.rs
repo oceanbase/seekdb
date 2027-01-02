@@ -536,10 +536,31 @@ impl<'s, 'p> Resolver<'s, 'p> {
         Ok(true)
     }
 
+    // Table COPY and writes can read base tablets without a SELECT scan.
+    // Check all leaves at bind time, before COPY can emit any rows.
+    fn require_visible_roots(self, source: &ResolvedRelation<'_, '_>, table: &Relation) -> Result<()> {
+        if self.reader.snapshot.version() < source.reader.snapshot.version() {
+            for leaf in table.leaves() {
+                leaf.require_visible_primary(self.reader)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn secure_copy_source(
+        self, source: &ResolvedRelation<'_, '_>, actor: Option<Oid>, row_security: bool,
+    ) -> Result<Relation> {
+        let table = source.open()?;
+        self.require_visible_roots(source, &table)?;
+        self.secure_rows(table, actor, row_security)
+    }
+
     pub fn secure_write(
-        self, table: Relation, actor: Option<Oid>, action: sql_types::postgres::acl::Privileges, row_security: bool,
+        self, source: &ResolvedRelation<'_, '_>, actor: Option<Oid>, action: sql_types::postgres::acl::Privileges, row_security: bool,
     ) -> Result<Relation> {
         use sql_types::postgres::acl::Privileges;
+        let table = source.open_for_write(self.path)?;
+        self.require_visible_roots(source, &table)?;
         let command = match action {
             Privileges::UPDATE => "w",
             Privileges::INSERT => "a",
