@@ -20,5 +20,14 @@ PREPARE bitmap_query(int) AS SELECT suffix, payload FROM bitmap_items WHERE $1 =
 SELECT cost_lines('EXPLAIN EXECUTE bitmap_query(42)');
 DEALLOCATE bitmap_query;
 RESET plan_cache_mode;
+SET enable_seqscan=off;
+SET enable_indexscan=off;
+SET random_page_cost='1e307';
+EXPLAIN (GENERIC_PLAN, FORMAT JSON, COSTS ON) SELECT payload FROM bitmap_items WHERE k = $1;
+SET random_page_cost='1e308';
+EXPLAIN (GENERIC_PLAN, FORMAT JSON, COSTS ON) SELECT payload FROM bitmap_items WHERE k = $1;
+RESET random_page_cost;
+RESET enable_indexscan;
+RESET enable_seqscan;
 DROP FUNCTION cost_lines(text);
 DROP TABLE bitmap_items;

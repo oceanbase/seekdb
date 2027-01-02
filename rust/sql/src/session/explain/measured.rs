@@ -348,11 +348,9 @@ impl WriteSourcePlan {
             self.custom.set(!values.is_empty());
             return Ok(None);
         }
-        let mut description = self
+        let description = self
             .origins
-            .bound(access, source, self.options.verbose, values)
-            .ok_or_else(sql_error::unsupported)?;
-        description.track_memory(source, self.options.memory);
+            .write_input(access, source, self.options, values)?;
         Ok(Some(
             description.finish().with_gate(self.gate.as_deref(), None),
         ))
@@ -379,9 +377,7 @@ impl WriteSourcePlan {
         let values = if self.custom.get() { values } else { &[] };
         let mut description = self
             .origins
-            .bound(access, source, self.options.verbose, values)
-            .ok_or_else(sql_error::unsupported)?;
-        description.track_memory(source, self.options.memory);
+            .write_input(access, source, self.options, values)?;
         description.attach(&PlanMetrics::default());
         *self.measured.borrow_mut() = Some(
             description
@@ -402,9 +398,7 @@ impl WriteSourcePlan {
         let values = if self.custom.get() { values } else { &[] };
         let mut description = self
             .origins
-            .bound(access, source, self.options.verbose, values)
-            .ok_or_else(sql_error::unsupported)?;
-        description.track_memory(source, self.options.memory);
+            .write_input(access, source, self.options, values)?;
         // A command chain may reopen this input once per producer row.
         // The counters belong to the source across all of those openings.
         let metrics = self.metrics.get_or_init(|| super::metrics(self.options));
@@ -505,6 +499,25 @@ impl physical::Origins {
             verbose,
             physical::Parameters::Values(values),
         )
+    }
+
+    // Only the read side of a modification has a physical estimate. Keep
+    // the existing TEXT and YAML output for writes and their inputs.
+    pub(in crate::session) fn write_input<'a>(
+        &'a self,
+        access: &Access<'_>,
+        plan: &'a ReadPlan,
+        options: PgExplainOptions,
+        values: &[ScalarValue],
+    ) -> error::Result<physical::Description<'a>> {
+        let mut description = self
+            .bound(access, plan, options.verbose, values)
+            .ok_or_else(sql_error::unsupported)?;
+        if options.output == PgExplainOutput::Json && options.costs {
+            description.estimate(access, plan);
+        }
+        description.track_memory(plan, options.memory);
+        Ok(description)
     }
 
     pub(in crate::session) fn prepared(
