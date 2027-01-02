@@ -31,6 +31,30 @@ from json_gin_compare import PostgresSession, Session
 from json_stream_bench import default_items, storage_workload, workload
 
 
+def ordering_workload():
+    """Compare stored documents after a common prefix, including equal decimals."""
+    rows = 1024
+    groups = 128
+    setup = f"""BEGIN;
+CREATE TABLE json_order_sample(id int, a jsonb, b jsonb);
+INSERT INTO json_order_sample
+SELECT i,
+       jsonb_build_object('a',jsonb_build_array(0,1,2,3,4,5),'b',jsonb_build_object('p',i%{groups})),
+       jsonb_build_object('a',jsonb_build_array(0,1,2,3,4,5),'b',jsonb_build_object('p',(i%{groups}+i%2)::numeric(10,2)))
+FROM generate_series(1,{rows}) s(i);
+"""
+    ordered = sorted(range(1, rows + 1), key=lambda i: (i % groups, i))
+    queries = {
+        "cmp": ("SELECT sum(jsonb_cmp(a,b)) FROM json_order_sample", -(rows // 2)),
+        "equal": ("SELECT count(*) FROM json_order_sample WHERE a=b", rows // 2),
+        "less": ("SELECT count(*) FROM json_order_sample WHERE a<b", rows // 2),
+        "sort": ("SELECT sum(id) FROM (SELECT id FROM json_order_sample ORDER BY a,id LIMIT 128) s",
+                 sum(ordered[:128])),
+        "group": ("SELECT count(*) FROM (SELECT a FROM json_order_sample GROUP BY a) s", groups),
+    }
+    return setup, queries, "DROP TABLE json_order_sample;"
+
+
 def sparse_tables(rows):
     for width in (0, 64, 256):
         name = f"json_scan_{width}"
@@ -102,8 +126,10 @@ def compare(sessions, workloads, rounds):
         if group == "sparse_tx":
             setup, queries, _ = sparse_workload()
             setup += "SET LOCAL work_mem = '64kB';"
-        elif group in ("committed", "isolated", "entropy", "sparse"):
-            if group == "sparse":
+        elif group in ("committed", "isolated", "entropy", "sparse", "ordering"):
+            if group == "ordering":
+                setup, queries, drop = ordering_workload()
+            elif group == "sparse":
                 setup, queries, drop = sparse_workload()
             else:
                 setup, queries, drop = storage_workload(
@@ -141,8 +167,8 @@ def main():
     parser.add_argument("--sql-cpu", type=int, help="pin only each SQL serving thread to this Linux CPU")
     groups = ("controls", "chained", "projection", "batch")
     parser.add_argument(
-        "--workloads", nargs="+", choices=groups + ("filters", "first", "ranges", "typed", "storage", "committed", "isolated", "entropy", "sparse", "sparse_tx", "sparse_insert"),
-        default=groups, help="committed, isolated, entropy and sparse create and drop persistent fixtures in test databases",
+        "--workloads", nargs="+", choices=groups + ("filters", "first", "ranges", "typed", "storage", "committed", "isolated", "entropy", "sparse", "sparse_tx", "sparse_insert", "ordering"),
+        default=groups, help="committed, isolated, entropy, ordering and sparse create and drop persistent fixtures in test databases",
     )
     args = parser.parse_args()
     labels, pids, _ = zip(*args.server)
