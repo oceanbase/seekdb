@@ -620,10 +620,10 @@ fn overflow_fields_survive_reopen_with_mixed_compressibility() {
         seed ^= seed << 17;
         seed as u8
     }).collect();
-    let image = |ids: &[u32]| {
+    let image = |ids: &[u32], repeated: &[u8]| {
         let mut enc = Encoder::with_capacity(64);
         for &id in ids {
-            enc.push(id, Some(if id == 17 { &repeated } else { &noise })).unwrap();
+            enc.push(id, Some(if id == 17 { repeated } else { &noise })).unwrap();
         }
         enc.finish_image(0).unwrap()
     };
@@ -637,8 +637,11 @@ fn overflow_fields_survive_reopen_with_mixed_compressibility() {
             let mut writer = RowWriter::new(writer, 4096).unwrap()
                 .with_layout(Some(layout.clone())).unwrap()
                 .with_policy(BlockPolicy { encoding: None, compression });
-            writer.append_version(b"doc", FrozenRowVersion::Committed { version: 7 },
-                &FrozenTabletData::Value(image(&[17, 18]).into())).unwrap();
+            for (key, data) in [(b"a", &repeated[..]), (b"b", &vec![b'b'; repeated.len()]),
+                                (b"c", &vec![b'c'; repeated.len()])] {
+                writer.append_version(key, FrozenRowVersion::Committed { version: 7 },
+                    &FrozenTabletData::Value(image(&[17, 18], data).into())).unwrap();
+            }
             let table = writer.finish().unwrap().unwrap();
             file.sync().unwrap();
             table.reference()
@@ -651,11 +654,31 @@ fn overflow_fields_survive_reopen_with_mixed_compressibility() {
         let _file = file.finish_marking().unwrap();
         for ids in [&[17, 18][..], &[17], &[18]] {
             let mut rows = VersionRows::new(&table, (Unbounded, Unbounded), false, Projection::Columns(ids.into()));
-            let row = rows.next().unwrap().unwrap();
-            let FrozenTabletData::Value(value) = row.data else { panic!("expected a live row") };
-            assert_eq!(&*value, image(ids));
+            for byte in b"abc" {
+                let row = rows.next().unwrap().unwrap();
+                let FrozenTabletData::Value(value) = row.data else { panic!("expected a live row") };
+                assert_eq!(&*value, image(ids, &vec![*byte; repeated.len()]));
+            }
             assert!(rows.next().is_none());
         }
+        // Hold the first result across refills and release later rows immediately.
+        // The first document must remain unchanged even for equal-length images.
+        let mut scan = storage::sstable::Rows::new(&table, (Unbounded, Unbounded), false,
+            Projection::Columns(Arc::from([17])));
+        let mut saved = None;
+        let mut buffer = None;
+        for byte in b"abc" {
+            scan.batch().unwrap().decode_with_buffer(&mut buffer, |key, version, input| {
+                assert_eq!(key, &[*byte]);
+                assert_eq!(version, 7);
+                let Some(storage_row::RowInput::Image(storage_row::RowView::Shared(value))) = input else {
+                    panic!("missing overflow image");
+                };
+                assert_eq!(value.as_ref(), image(&[17], &vec![*byte; repeated.len()]));
+                saved.get_or_insert_with(|| value.clone());
+            }).unwrap().unwrap();
+        }
+        assert_eq!(saved.unwrap().as_ref(), image(&[17], &repeated));
         // The noisy field must survive either policy. The repeated field
         // should take less space only when compression is enabled.
         let size = table.encoded_bytes();

@@ -369,7 +369,7 @@ impl StoredValue {
     }
 
     #[inline]
-    fn read(&self, table: &Sstable, source: RowSource<'_>) -> Result<Arc<[u8]>> {
+    fn read(&self, table: &Sstable, source: RowSource<'_>, reuse: Option<Arc<[u8]>>) -> Result<Arc<[u8]>> {
         match self {
             Self::Columns { generation, writer, fields } => {
                 let fields = &source.fields[fields.start as usize..fields.end as usize];
@@ -389,8 +389,14 @@ impl StoredValue {
                 }
                 let count = fields.len() + usize::from(writer.is_some()) + 1;
                 let size = storage_row::image_size(size, count);
-                let mut image: Arc<[u8]> = std::iter::repeat_n(0, size).collect();
-                let output = Arc::get_mut(&mut image).ok_or(InvalidData)?;
+                // ImageWriter writes all headers, fields and the directory.
+                // Never overwrite a value retained by a previous consumer.
+                let mut image = reuse.filter(|bytes| bytes.len() == size);
+                let output = match image.as_mut().and_then(Arc::get_mut) {
+                    Some(bytes) => bytes,
+                    None => Arc::get_mut(image.insert(std::iter::repeat_n(0, size).collect()))
+                        .ok_or(InvalidData)?,
+                };
                 let mut row = ImageWriter::new(output).ok_or(InvalidData)?;
                 for (id, value) in fields {
                     match value {
@@ -409,7 +415,7 @@ impl StoredValue {
                     row.push(Layout::WRITER_XID, Some(xid)).ok_or(InvalidData)?;
                 }
                 row.finish_image(*generation).ok_or(InvalidData)?;
-                Ok(image)
+                image.ok_or_else(|| InvalidData.into())
             }
             Self::Inline(bytes) => Ok(bytes.clone()),
             Self::Overflow(field) => Ok(Arc::from(field.read_raw(table)?)),
@@ -426,7 +432,7 @@ impl StoredRow {
 
     #[inline]
     fn data(&self, table: &Sstable, source: RowSource<'_>, opaque_projection: Option<&[u32]>) -> Result<FrozenTabletData> {
-        let payload = self.payload.read(table, source)?;
+        let payload = self.payload.read(table, source, None)?;
         let data = if self.deleted {
             FrozenTabletData::Delete(payload)
         } else if let Some(ids) = opaque_projection {
@@ -1041,6 +1047,14 @@ impl RowBatch<'_> {
         &mut self,
         visit: impl FnOnce(&[u8], u64, Option<storage_row::RowView<'_>>) -> T,
     ) -> Option<Result<T>> {
+        self.next_view_with_buffer(&mut None, visit)
+    }
+
+    fn next_view_with_buffer<T>(
+        &mut self,
+        image: &mut Option<Arc<[u8]>>,
+        visit: impl FnOnce(&[u8], u64, Option<storage_row::RowView<'_>>) -> T,
+    ) -> Option<Result<T>> {
         use storage_row::RowView;
         let index = self.advance()?;
         let row = &self.cursor.batch.output.rows[index];
@@ -1056,6 +1070,10 @@ impl RowBatch<'_> {
                 if let Some(bytes) = row.payload.bytes(source) {
                     return Ok(visit(key, version, Some(RowView::Borrowed(bytes))));
                 }
+                if matches!(row.payload, StoredValue::Columns { .. }) {
+                    let bytes = row.payload.read(self.table, source, image.take())?;
+                    return Ok(visit(key, version, Some(RowView::Shared(image.insert(bytes)))));
+                }
             }
             let FrozenTabletData::Value(value) = row.data(self.table, source, framed)? else { unreachable!() };
             Ok(visit(key, version, Some(RowView::Shared(&value))))
@@ -1069,6 +1087,13 @@ impl RowBatch<'_> {
     #[inline]
     pub fn next_for_decode<T>(
         &mut self,
+        visit: impl FnOnce(&[u8], u64, Option<storage_row::RowInput<'_>>) -> T,
+    ) -> Option<Result<T>> {
+        self.decode_with_buffer(&mut None, visit)
+    }
+
+    pub fn decode_with_buffer<T>(
+        &mut self, image: &mut Option<Arc<[u8]>>,
         visit: impl FnOnce(&[u8], u64, Option<storage_row::RowInput<'_>>) -> T,
     ) -> Option<Result<T>> {
         let batch = &self.cursor.batch;
@@ -1087,7 +1112,7 @@ impl RowBatch<'_> {
             self.advance();
             return Some(Ok(value));
         }
-        self.next_view(|key, version, view| visit(key, version, view.map(Into::into)))
+        self.next_view_with_buffer(image, |key, version, view| visit(key, version, view.map(Into::into)))
     }
 
     /// Discard a shadowed version without following LOBs or building a row image.

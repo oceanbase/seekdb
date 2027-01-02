@@ -99,9 +99,14 @@ impl<I: RowScan> RowCursor<'_, I> {
         mut visit: impl FnMut(&mut [ScalarValue]) -> Result<(), E>,
     ) -> Result<usize, E> {
         let mut values = vec![ScalarValue::NULL; self.codec.layout().len()];
+        let mut image = None;
         for index in 0..limit {
             check()?;
-            let next = self.rows.next_for_decode(|key, row| {
+            if image.is_some() {
+                // Drop any scalar's slice of the last overflow row before refill.
+                values.fill(ScalarValue::NULL);
+            }
+            let next = self.rows.decode_with_buffer(&mut image, |key, row| {
                 self.codec.decode_into(key, row, self.columns, &mut values)
             }).map_err(Error::Engine)?;
             let Some(_) = next.transpose()? else { return Ok(index) };

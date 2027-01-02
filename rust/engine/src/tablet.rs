@@ -864,12 +864,12 @@ impl TabletScan {
 
     #[inline]
     pub(crate) fn next_for_decode<T>(
-        &mut self,
+        &mut self, image: &mut Option<Arc<[u8]>>,
         mut visit: impl FnMut(&[u8], storage_row::RowInput<'_>) -> T,
     ) -> Result<Option<T>, Error> {
         self.pull(|candidate, read| {
             match candidate {
-                ScanCandidate::Batch(mut batch) => return batch.next_for_decode(|key, _, value| {
+                ScanCandidate::Batch(mut batch) => return batch.decode_with_buffer(image, |key, _, value| {
                     value.map(|input| visit(key, input))
                 }).unwrap().map_err(Error::sstable),
                 ScanCandidate::Memory(ref key, ref change) if read.columns.is_some() => {

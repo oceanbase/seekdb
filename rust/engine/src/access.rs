@@ -904,8 +904,11 @@ impl storage_row::RowScan for ScannedRows {
         Ok(self.0.next_view(|key, _, value| visit(key, value))?)
     }
 
-    fn next_for_decode<T>(&mut self, visit: impl FnMut(&[u8], storage_row::RowInput<'_>) -> T) -> error::Result<Option<T>> {
-        Ok(self.0.next_for_decode(visit)?)
+    fn decode_with_buffer<T>(
+        &mut self, image: &mut Option<Arc<[u8]>>,
+        visit: impl FnMut(&[u8], storage_row::RowInput<'_>) -> T,
+    ) -> error::Result<Option<T>> {
+        Ok(self.0.next_for_decode(image, visit)?)
     }
 }
 

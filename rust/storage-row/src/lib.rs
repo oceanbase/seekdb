@@ -333,7 +333,16 @@ pub trait RowScan: Iterator<Item = error::Result<ScannedRow>> {
 
     /// Immediate layout decoding can apply the projection in place.
     /// Raw callbacks and Iterator::next always receive projected bytes.
-    fn next_for_decode<T>(&mut self, mut visit: impl FnMut(&[u8], RowInput<'_>) -> T) -> error::Result<Option<T>> {
+    fn next_for_decode<T>(&mut self, visit: impl FnMut(&[u8], RowInput<'_>) -> T) -> error::Result<Option<T>> {
+        self.decode_with_buffer(&mut None, visit)
+    }
+
+    /// Reuse an exclusively owned image across a consumer batch. Readers
+    /// that lend their cells directly do not need this buffer.
+    fn decode_with_buffer<T>(
+        &mut self, _image: &mut Option<std::sync::Arc<[u8]>>,
+        mut visit: impl FnMut(&[u8], RowInput<'_>) -> T,
+    ) -> error::Result<Option<T>> {
         self.next_with(|key, row| visit(key, row.into()))
     }
 }
