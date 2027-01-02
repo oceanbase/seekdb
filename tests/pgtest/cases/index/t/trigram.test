@@ -46,7 +46,8 @@ SELECT trig.similarity('abc','abc');
 RESET ROLE;
 GRANT EXECUTE ON FUNCTION trig.similarity(text,text) TO trgm_reader;
 SET ROLE trgm_reader;
-SELECT trig.similarity('abc','ABC') AS granted_score;
+PREPARE reader_score(text) AS SELECT trig.similarity($1,'ABC') AS granted_score;
+EXECUTE reader_score('abc');
 RESET ROLE;
 SET search_path TO trig, public;
 PREPARE score_pair(text,text) AS SELECT similarity($1,$2) AS prepared_score;
@@ -108,16 +109,36 @@ ALTER FUNCTION trig.similarity(text,text) VOLATILE;
 CREATE INDEX score_idx ON text_items ((trig.similarity(title,'abc')));
 --error 42P17
 CREATE INDEX score_filter ON text_items (id) WHERE trig.similarity(title,'abc') > 0;
+--error 42P17
+CREATE TABLE scores(t text, score real GENERATED ALWAYS AS (trig.similarity(t,'abc')) STORED);
 ALTER FUNCTION trig.similarity(text,text) STABLE;
+--error 42P17
+CREATE INDEX score_idx ON text_items ((trig.similarity(title,'abc')));
+--error 42P17
+CREATE INDEX score_filter ON text_items (id) WHERE trig.similarity(title,'abc') > 0;
 --error 42P17
 CREATE TABLE scores(t text, score real GENERATED ALWAYS AS (trig.similarity(t,'abc')) STORED);
 ALTER FUNCTION trig.similarity(text,text) IMMUTABLE;
 CREATE INDEX score_idx ON text_items ((trig.similarity(title,'abc')));
 DROP INDEX score_idx;
+CREATE INDEX score_filter ON text_items (id) WHERE trig.similarity(title,'abc') > 0;
+DROP INDEX score_filter;
 CREATE TABLE scores(t text, score real GENERATED ALWAYS AS (trig.similarity(t,'abc')) STORED);
 INSERT INTO scores(t) VALUES ('abc'), (NULL);
 SELECT score FROM scores ORDER BY score NULLS LAST;
 CREATE VIEW shop_scores AS SELECT t, trig.similarity(t,'ocean') AS rank_score FROM scores;
+GRANT SELECT ON shop_scores TO trgm_reader;
+GRANT INSERT ON scores TO trgm_reader;
+REVOKE EXECUTE ON FUNCTION trig.similarity(text,text) FROM trgm_reader;
+SET ROLE trgm_reader;
+--error 42501
+EXECUTE reader_score('abc');
+DEALLOCATE reader_score;
+--error 42501
+SELECT rank_score FROM shop_scores;
+--error 42501
+INSERT INTO scores(t) VALUES ('denied');
+RESET ROLE;
 --error 42804
 CREATE INDEX bad ON text_items USING gin (id trig.gin_trgm_ops);
 CREATE INDEX CONCURRENTLY test_gin ON text_items USING gin (lower(title) trig.gin_trgm_ops);
@@ -148,25 +169,38 @@ UPDATE text_items SET title=NULL WHERE id=4;
 UPDATE text_items SET title='abcABC' WHERE id=3;
 DELETE FROM text_items WHERE id=6;
 REINDEX INDEX test_gin;
+CREATE TABLE trgm_member AS SELECT oid AS member_oid FROM pg_proc WHERE proname='similarity' AND pronamespace='trig'::regnamespace;
 ALTER FUNCTION trig.similarity(text,text) RENAME TO shop_score;
 ALTER FUNCTION trig.shop_score(text,text) SET SCHEMA public;
 ALTER FUNCTION public.shop_score(text,text) STABLE;
+ALTER FUNCTION public.shop_score(text,text) OWNER TO trgm_reader;
 --kill
 --start
 SELECT public.shop_score('abc','ABC') AS moved_score;
+SET ROLE trgm_reader;
+SELECT public.shop_score('ocean','ocen') AS owner_score;
+RESET ROLE;
 ALTER FUNCTION public.shop_score(text,text) SET SCHEMA trig;
 ALTER FUNCTION trig.shop_score(text,text) RENAME TO similarity;
 ALTER FUNCTION trig.similarity(text,text) IMMUTABLE;
 CREATE UNIQUE INDEX score_idx ON scores ((trig.similarity(t,'ocean')));
+ALTER FUNCTION trig.similarity(text,text) RENAME TO indexed_score;
+CREATE FUNCTION trig.similarity(text,text) RETURNS real LANGUAGE SQL AS 'SELECT 0::real';
 --kill
 --start
+SELECT p.oid=m.member_oid AS same_member FROM pg_proc p CROSS JOIN trgm_member m
+WHERE p.proname='indexed_score' AND p.pronamespace='trig'::regnamespace;
+DROP TABLE trgm_member;
+SELECT trig.indexed_score('abc','abc') AS member_score, trig.similarity('abc','abc') AS unrelated_score;
+--error 2BP01
+DROP FUNCTION trig.indexed_score(text,text);
 INSERT INTO scores(t) VALUES ('ocen'), ('Ocean');
 SELECT t, rank_score FROM shop_scores ORDER BY rank_score DESC NULLS LAST, t LIMIT 2;
 SELECT t, score FROM scores ORDER BY t NULLS LAST;
 -- 'abc' and 'xyz' both score zero against 'ocean'. Check the pre-crash index entry.
 --error 23505
 INSERT INTO scores(t) VALUES ('xyz');
-SELECT id, trig.similarity(title,'abc') AS score FROM text_items WHERE id IN (2,3) ORDER BY id;
+SELECT id, trig.indexed_score(title,'abc') AS score FROM text_items WHERE id IN (2,3) ORDER BY id;
 SELECT id FROM text_items WHERE lower(title) LIKE '%abc%' ORDER BY id;
 SELECT id FROM text_items WHERE title LIKE '%abc%' ORDER BY id;
 --error 2BP01
@@ -178,6 +212,10 @@ SELECT * FROM shop_scores;
 SELECT * FROM scores ORDER BY t NULLS LAST;
 SELECT count(*) AS score_indexes FROM pg_class WHERE relname='score_idx';
 DROP TABLE scores;
+--error 42883
+SELECT trig.indexed_score('abc','abc');
+SELECT trig.similarity('abc','abc') AS surviving_score;
+DROP FUNCTION trig.similarity(text,text);
 --error 42883
 SELECT trig.similarity('abc','abc');
 --error 42883

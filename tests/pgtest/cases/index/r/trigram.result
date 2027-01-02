@@ -105,6 +105,12 @@ id
 6
 moved_score
 1
+owner_score
+0.375
+same_member
+t
+member_score	unrelated_score
+1	0
 t	rank_score
 Ocean	1
 ocen	0.375
@@ -129,6 +135,8 @@ abc
 ocen
 NULL
 score_indexes
+0
+surviving_score
 0
 remaining
 0
