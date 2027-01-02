@@ -1,5 +1,7 @@
 --disable_query_log
 CREATE SCHEMA trig;
+--error 42883
+SELECT pg_catalog.pg_trgm_similarity('a','a');
 BEGIN;
 CREATE EXTENSION pg_trgm WITH SCHEMA trig;
 ROLLBACK;
@@ -11,6 +13,20 @@ CREATE INDEX bad ON text_items USING gin (title gin_trgm_ops);
 --error 42883
 SELECT trig.similarity('cat','cats');
 CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA trig;
+--error 42883
+SELECT pg_catalog.pg_trgm_similarity('a','a');
+CREATE ROLE trig_reader;
+GRANT USAGE ON SCHEMA trig TO trig_reader;
+REVOKE EXECUTE ON FUNCTION trig.similarity(text,text) FROM PUBLIC;
+SET ROLE trig_reader;
+--error 42501
+SELECT trig.similarity('a','a');
+--error 42883
+SELECT pg_catalog.pg_trgm_similarity('a','a');
+RESET ROLE;
+GRANT EXECUTE ON FUNCTION trig.similarity(text,text) TO PUBLIC;
+REVOKE USAGE ON SCHEMA trig FROM trig_reader;
+DROP ROLE trig_reader;
 SELECT trig.similarity('ocean', 'ocean') AS identical, trig.similarity('cat','cats') AS overlap, trig.similarity('foo','bar') AS separate;
 SELECT trig.similarity('Ocean Base','ocean-base') AS words, trig.similarity('abc abc','ABC') AS repeated, trig.similarity('abcabc','abc') AS dup;
 SELECT trig.similarity('中','中') AS han, trig.similarity('café','caffè') AS accents, trig.similarity('搜索引擎','搜索') AS utf8, trig.similarity('','') AS empty, trig.similarity(NULL::text,'ocean') IS NULL AS strict_null;
@@ -54,6 +70,8 @@ SELECT id FROM text_items WHERE title LIKE '%abc%' ORDER BY id;
 DROP EXTENSION pg_trgm;
 DROP INDEX test_gin, test_gin_body;
 DROP EXTENSION pg_trgm CASCADE;
+--error 42883
+SELECT pg_catalog.pg_trgm_similarity('a','a');
 --error 42883
 SELECT trig.similarity('cat','cats');
 SELECT count(*) AS remaining FROM pg_class WHERE relname LIKE 'test_gin%';

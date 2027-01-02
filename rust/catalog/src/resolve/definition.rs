@@ -168,6 +168,9 @@ impl codec::Catalog for Resolver<'_, '_> {
     fn resolve_procedure(&self, procedure: ProcedureRef) -> Result<Routine> {
         let function = match procedure.operator {
             Some(operator) => self.operator_by_oid(operator)?,
+            // 此 OID 仅存在于扩展已绑定的表达式中。普通 SQL 名称解析仍只查询 pg_proc。
+            None if procedure.oid == sql_types::postgres::builtins::procedure::TRGM_SIMILARITY =>
+                sql_types::postgres::routines::routine(procedure.oid).ok_or(Error::InvalidCatalog)?,
             None => self.procedure_by_oid(procedure.oid)?,
         };
         let identity = ProcedureRef { variadic_array: false, at_local: false, ..procedure };

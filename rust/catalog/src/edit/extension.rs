@@ -88,12 +88,16 @@ fn exported_function(oid: Oid) -> Result<(&'static str, FunctionDefinition), Err
             outputs: Vec::new(),
             result,
             language: sql_types::postgres::routines::RoutineLanguage::Sql,
-            internal: false,
+            internal: oid == TRGM_SIMILARITY,
             strict: !proc.args.is_empty() && proc.null_behavior.is_strict(),
             notices: vec![],
             returns_set: false,
             volatility: proc.volatility,
-            source: format!("SELECT pg_catalog.{}({parameters})", proc.name),
+            source: if oid == TRGM_SIMILARITY {
+                proc.name.to_owned()
+            } else {
+                format!("SELECT pg_catalog.{}({parameters})", proc.name)
+            },
             body: query::FunctionBody::Expression(Box::new(body)),
         },
     ))
