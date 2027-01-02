@@ -56,12 +56,19 @@ impl Reader<'_> {
 }
 
 /// Identity and verifier from one committed catalog snapshot. Never log key material.
-#[derive(PartialEq, Eq)]
 pub struct LoginRole {
     pub id: u32,
     pub name: String,
     pub superuser: bool,
+    pub connection_limit: i64,
     pub verifier: Option<String>,
+}
+
+impl LoginRole {
+    // 认证只绑定角色身份和口令。名额与超级用户权限以准入时的已提交版本为准。
+    pub fn matches_identity(&self, original: &Self) -> bool {
+        self.id == original.id && self.name == original.name && self.verifier == original.verifier
+    }
 }
 
 impl ClusterCatalog {
@@ -72,6 +79,7 @@ impl ClusterCatalog {
                 id: r.oid.0,
                 name: r.rolname,
                 superuser: r.rolsuper != 0,
+                connection_limit: r.rolconnlimit,
                 verifier: r.rolpassword,
             }))
     }

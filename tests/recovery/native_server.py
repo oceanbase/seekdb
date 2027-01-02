@@ -9,6 +9,7 @@ from pathlib import Path
 import os
 import re
 import secrets
+import select
 import signal
 import socket
 import struct
@@ -19,7 +20,7 @@ from threading import Barrier
 from uuid import UUID
 
 import psycopg
-from psycopg.pq import DiagnosticField, ExecStatus, TransactionStatus
+from psycopg.pq import DiagnosticField, ExecStatus, PGconn, PollingStatus, TransactionStatus
 
 from postgres_copy import check_copy_protocol
 
@@ -229,6 +230,119 @@ def run_password_login(binary, work):
             assert cursor.fetchone() == (1,)
 
 
+def check_limit_during_login(admin, port):
+    # 由 libpq 完成正常认证。只在服务端发出 SCRAM 挑战后暂停读取，在线提交新上限。
+    password = secrets.token_hex(16)
+    admin.execute(f"CREATE ROLE mid_login LOGIN CONNECTION LIMIT 0 PASSWORD '{password}'")
+    options = psycopg.conninfo.make_conninfo(host="127.0.0.1", port=port, user="mid_login",
+                                              password=password, dbname="test", sslmode="disable",
+                                              gssencmode="disable")
+    def finish_login(limit, holder=None):
+        changed = False
+        conn = PGconn.connect_start(options.encode())
+        try:
+            deadline = time.monotonic() + 10
+            while (state := conn.connect_poll()) in (PollingStatus.READING, PollingStatus.WRITING):
+                read = state == PollingStatus.READING
+                pending = max(0, deadline - time.monotonic())
+                ready, writable, _ = select.select([conn.socket] if read else [],
+                                                   [] if read else [conn.socket], [], pending)
+                assert ready or writable, "authentication timed out"
+                if ready and not changed:
+                    with socket.fromfd(conn.socket, socket.AF_INET, socket.SOCK_STREAM) as peer:
+                        header = peer.recv(9, socket.MSG_PEEK)
+                    if header[:1] == b"R" and header[5:9] == struct.pack("!I", 11):
+                        admin.execute(f"ALTER ROLE mid_login CONNECTION LIMIT {limit}")
+                        if holder is not None:
+                            # B 读到上限 1 时唯一名额被 A 占用。先提交 0，再释放 A，最后让 B 继续。
+                            pid = holder.backend_pid
+                            holder.finish()
+                            while admin.execute("SELECT pid FROM pg_stat_activity WHERE pid=%s", (pid,)).fetchone():
+                                assert time.monotonic() < deadline, "holder did not disconnect"
+                                time.sleep(0.01)
+                        changed = True
+            assert changed, "did not observe the SCRAM challenge"
+            if holder is None:
+                assert state == PollingStatus.OK, conn.error_message
+                assert conn.exec_(b"SELECT current_user").get_value(0, 0) == b"mid_login"
+                return conn
+            assert state == PollingStatus.FAILED
+            assert b'too many connections for role "mid_login"' in conn.error_message, conn.error_message
+        finally:
+            if holder is not None or conn.status != psycopg.pq.ConnStatus.OK:
+                conn.finish()
+
+    first = finish_login(1)
+    try:
+        finish_login(0, first)
+    finally:
+        first.finish()
+    admin.execute("DROP ROLE mid_login")
+
+
+def check_role_limits(admin, login):
+    password = secrets.token_hex(16)
+    admin.execute(f"CREATE ROLE limited LOGIN CONNECTION LIMIT 1 PASSWORD '{password}'")
+    admin.execute(f"CREATE ROLE independent LOGIN CONNECTION LIMIT 1 PASSWORD '{password}'")
+    admin.execute(f"CREATE ROLE exempt LOGIN SUPERUSER CONNECTION LIMIT 0 PASSWORD '{password}'")
+
+    def attempt(name="limited"):
+        try:
+            return login(name, password)
+        except psycopg.OperationalError as error:
+            assert f'too many connections for role "{name}"' in str(error), error
+            return None
+
+    def acquire(name="limited"):
+        # 客户端关闭套接字后，等待服务端工作线程释放最后一个引用。
+        until = time.monotonic() + 5
+        while time.monotonic() < until:
+            client = attempt(name)
+            if client is not None:
+                return client
+            time.sleep(0.025)
+        raise AssertionError("connection slot was not released")
+
+    with closing(acquire()) as first:
+        # 名额已满时仍要先核验密码，认证失败不能暴露该角色的连接数。
+        try:
+            login("limited", "wrong-password").close()
+        except psycopg.OperationalError as error:
+            assert "authentication failed" in str(error) and "too many connections" not in str(error), error
+        else:
+            raise AssertionError("invalid password accepted for a full role")
+        assert attempt() is None
+        with closing(acquire("independent")), closing(acquire("exempt")):
+            assert attempt("independent") is None
+        admin.execute("ALTER ROLE limited CONNECTION LIMIT -1")
+        with closing(acquire()), closing(acquire()):
+            admin.execute("ALTER ROLE limited CONNECTION LIMIT 2")
+            assert attempt() is None
+        admin.execute("ALTER ROLE limited CONNECTION LIMIT 0")
+        assert attempt() is None
+        assert first.execute("SELECT 1").fetchone() == (1,)
+    admin.execute("ALTER ROLE limited CONNECTION LIMIT 1")
+    for _ in range(4):
+        with closing(acquire()):
+            assert attempt() is None
+
+    # 所有竞争者返回前保留成功连接，防止串行复用同一个名额。
+    admin.execute("ALTER ROLE limited CONNECTION LIMIT 2")
+    barrier = Barrier(6)
+
+    def race(_):
+        barrier.wait(timeout=10)
+        return attempt()
+
+    with ExitStack() as keep, ThreadPoolExecutor(max_workers=6) as pool:
+        clients = [keep.enter_context(closing(c)) for c in pool.map(race, range(6)) if c is not None]
+        assert len(clients) == 2, len(clients)
+    admin.execute("ALTER ROLE limited CONNECTION LIMIT 1")
+    with closing(acquire()):
+        assert attempt() is None
+    admin.execute("DROP ROLE limited, independent, exempt")
+
+
 def run_role_login(binary, work):
     directory = work / "role-login"
     log = work / "role-login.log"
@@ -252,6 +366,8 @@ def run_role_login(binary, work):
 
     with server(binary, directory, bootstrap, log, stop=signal.SIGTERM) as port:
         with closing(connect(port, bootstrap)) as admin:
+            check_limit_during_login(admin, port)
+            check_role_limits(admin, lambda user, password: fresh(port, password, user))
             admin.execute("SET scram_iterations = 8192")
             admin.execute("BEGIN")
             admin.execute(f"CREATE ROLE app_login LOGIN PASSWORD '{first}'")
@@ -286,6 +402,8 @@ def run_role_login(binary, work):
             admin.execute("ALTER ROLE app_login NOLOGIN")
             rejected(port, second)
             admin.execute("ALTER ROLE app_login LOGIN")
+            admin.execute("ALTER ROLE app_login CONNECTION LIMIT 1")
+            rejected(port, first)
             admin.execute("REVOKE CONNECT ON DATABASE test FROM PUBLIC")
             try:
                 fresh(port, second).close()

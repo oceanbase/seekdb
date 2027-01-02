@@ -22,6 +22,7 @@ use std::sync::{Arc, Mutex};
 #[derive(Default)]
 pub struct Directory {
     state: Mutex<HashMap<String, Admission>>,
+    roles: Mutex<HashMap<u32, Arc<usize>>>,
     disconnected: std::sync::Condvar,
 }
 
@@ -32,12 +33,35 @@ enum Admission {
 
 pub struct Connection {
     guard: AdmissionGuard,
+    role: Option<u32>,
     pub(super) db: DatabaseId,
 }
 
 impl Connection {
+    // 一次会话只在登录时占用一个角色名额，切换角色不会重新计数。
+    pub fn admit_role<S, E>(
+        &mut self,
+        id: u32,
+        read: impl FnMut() -> std::result::Result<(super::LoginRole, S), E>,
+    ) -> std::result::Result<Option<(super::LoginRole, S)>, E> {
+        assert!(self.role.is_none());
+        let admitted = self.guard.directory.reserve_role(id, read)?;
+        if admitted.is_some() {
+            self.role = Some(id);
+        }
+        Ok(admitted)
+    }
+
     pub fn name(&self) -> &str {
         &self.guard.name
+    }
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        if let Some(id) = self.role {
+            self.guard.directory.release_role(id);
+        }
     }
 }
 
@@ -53,6 +77,44 @@ impl AdmissionGuard {
 }
 
 impl Directory {
+    // 目录读取期间不持锁。每次增减名额都更换该角色的计数对象，即使数量先减后增也能发现。
+    fn reserve_role<S, E>(
+        &self,
+        id: u32,
+        mut read: impl FnMut() -> std::result::Result<(super::LoginRole, S), E>,
+    ) -> std::result::Result<Option<(super::LoginRole, S)>, E> {
+        loop {
+            let observed = self.roles.lock().unwrap().entry(id).or_default().clone();
+            let result = read();
+            let mut roles = self.roles.lock().unwrap();
+            if !roles.get(&id).is_some_and(|now| Arc::ptr_eq(now, &observed)) {
+                continue;
+            }
+            let count = *observed;
+            if count == 0 {
+                roles.remove(&id);
+            }
+            let (role, snapshot) = result?;
+            assert_eq!(role.id, id);
+            if !role.superuser && role.connection_limit >= 0 && count as i64 >= role.connection_limit {
+                return Ok(None);
+            }
+            // 无限制时也计数，以便后续调低上限。
+            roles.insert(id, Arc::new(count + 1));
+            return Ok(Some((role, snapshot)));
+        }
+    }
+
+    fn release_role(&self, id: u32) {
+        let mut roles = self.roles.lock().unwrap();
+        let count = *roles[&id];
+        if count == 1 {
+            roles.remove(&id);
+        } else {
+            roles.insert(id, Arc::new(count - 1));
+        }
+    }
+
     pub fn connect(self: &Arc<Self>, engine: &impl Bootstrap, name: &str) -> Result<Connection> {
         {
             let mut states = self.state.lock().unwrap();
@@ -70,7 +132,7 @@ impl Directory {
         };
         let snapshot = engine.current_view()?;
         let db = ClusterCatalog.shared(&snapshot).database(name)?.db;
-        Ok(Connection { guard, db })
+        Ok(Connection { guard, role: None, db })
     }
     pub fn start_drop(self: &Arc<Self>, name: &str) -> Option<AdmissionGuard> {
         // A client close and the next connection's DROP can arrive on
