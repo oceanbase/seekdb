@@ -357,7 +357,11 @@ impl Scan {
         if !matches!(base.read().map_err(invalid)?, Op::Root) {
             return Ok(None);
         }
-        let elements = match input.project(Some(steps))? {
+        let projection = match input.projection_root()? {
+            Some(root) => walk::project(root, Some(steps), 0)?,
+            None => None,
+        };
+        let elements = match projection {
             // A terminal wildcard over an actual array requires no stack.
             Some(Projection::Elements(node)) => Some(node),
             _ if Self::streamable(steps, path.lax, input, ctx)? => None,

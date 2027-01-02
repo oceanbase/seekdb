@@ -358,6 +358,12 @@ fn output(raw: &str) -> Result<ScalarValue> {
     Ok(ScalarValue::from_jsonb_text(raw)?)
 }
 
+fn first_output(value: &Item<'_>, held: &mut Reservation<'_>) -> Result<ScalarValue> {
+    let raw = value.text()?;
+    held.add(raw.len())?;
+    output(&raw)
+}
+
 fn run(
     args: &[ScalarValue],
     context: FunctionContext<'_>,
@@ -411,6 +417,18 @@ fn execute(
         tz,
         budget - bytes.len(),
     )?;
+    if matches!(mode, Mode::First | Mode::Exists) {
+        if let Some(projection) = walk::project_root(exec.root, path.expr)? {
+            let first = projection.first()?;
+            let result = match first {
+                _ if matches!(mode, Mode::Exists) => ScalarValue::boolean(first.is_some()),
+                None => ScalarValue::NULL,
+                Some(node) => first_output(&Item::from_node(node)?, &mut exec.reserve(0)?)?,
+            };
+            context.control.check()?;
+            return Ok(result);
+        }
+    }
     if matches!(mode, Mode::Exists) {
         return match exec.exists(path.expr, Scope::default()) {
             Ok(found) => Ok(ScalarValue::boolean(found)),
@@ -432,9 +450,7 @@ fn execute(
         count += 1;
         match &mut mode {
             Mode::First if count == 1 => {
-                let raw = value.text()?;
-                held.add(raw.len())?;
-                first = output(&raw)?;
+                first = first_output(&value, &mut held)?;
             }
             Mode::Array => {
                 let raw = value.text()?;

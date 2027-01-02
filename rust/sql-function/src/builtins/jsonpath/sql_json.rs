@@ -169,7 +169,7 @@ impl<'a> JsonPathInput<'a> {
         self.doc.is_null() || self.path.is_null() || self.vars.is_some_and(ScalarValue::is_null)
     }
 
-    fn project(self, steps: Option<Steps<'_>>) -> Result<Option<Projection<'a>>> {
+    fn projection_root(self) -> Result<Option<Document<'a>>> {
         let Some(data) = self.doc.packed_json(Oid::JSONB) else {
             return Ok(None);
         };
@@ -184,7 +184,7 @@ impl<'a> JsonPathInput<'a> {
                 return Ok(None);
             }
         }
-        walk::project(document_root(data, self.position)?, steps, 0)
+        document_root(data, self.position).map(Some)
     }
 
     // Keep the original owner alive through conversion and charge the same
@@ -200,14 +200,10 @@ impl<'a> JsonPathInput<'a> {
             .checked_sub(code.len())
             .ok_or_else(|| fail(SqlState::OUT_OF_MEMORY, "query memory limit exceeded"))?;
         let path = Program::read(code).map_err(invalid)?;
-        let steps = match path.expr.read().map_err(invalid)? {
-            Op::Root => None,
-            Op::Chain(base, steps) if matches!(base.read().map_err(invalid)?, Op::Root) => {
-                Some(steps)
-            }
-            _ => return Ok(None),
+        let Some(root) = self.projection_root()? else {
+            return Ok(None);
         };
-        let Some(Projection::Single(node)) = self.project(steps)? else {
+        let Some(Projection::Single(node)) = walk::project_root(root, path.expr)? else {
             return Ok(None);
         };
         let raw = node.scalar().map_err(invalid)?;

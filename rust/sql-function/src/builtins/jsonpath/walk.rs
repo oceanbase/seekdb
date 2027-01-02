@@ -29,6 +29,32 @@ pub(super) enum Projection<'a> {
     Elements(Document<'a>),
 }
 
+impl<'a> Projection<'a> {
+    // Only a terminal wildcard over a real array can produce multiple
+    // items here. No later step can fail on a subsequent element.
+    pub(super) fn first(self) -> Result<Option<Document<'a>>> {
+        match self {
+            Self::Single(node) => Ok(Some(node)),
+            Self::Elements(array) if array.count() == 0 => Ok(None),
+            Self::Elements(array) => array.child(0).map(Some).map_err(invalid),
+        }
+    }
+}
+
+#[inline]
+pub(super) fn project_root<'a>(
+    root: Document<'a>,
+    expr: Node<'_>,
+) -> Result<Option<Projection<'a>>> {
+    match expr.read().map_err(invalid)? {
+        Op::Root => Ok(Some(Projection::Single(root))),
+        Op::Chain(base, steps) if matches!(base.read().map_err(invalid)?, Op::Root) => {
+            project(root, Some(steps), 0)
+        }
+        _ => Ok(None),
+    }
+}
+
 // A successful object lookup has identical strict and lax semantics.
 // Leave missing members, implicit array unwrapping and other steps to
 // the interpreter. Its depth limit must still apply to long chains.
