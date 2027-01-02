@@ -357,6 +357,41 @@ impl<'a> Node<'a> {
         out
     }
 
+    /// Append one self-delimiting equality key. Container sizes count
+    /// children, so the result needs neither offsets nor closing markers.
+    /// String spellings are canonical. Numeric scale is display metadata.
+    pub fn append_equality_key(self, out: &mut Vec<u8>) -> Result<(), Error> {
+        fn bytes(out: &mut Vec<u8>, value: &[u8]) -> Result<(), Error> {
+            out.extend_from_slice(&size(value.len())?);
+            out.extend_from_slice(value);
+            Ok(())
+        }
+        self.walk(
+            |_| true,
+            |event| {
+                match event {
+                    Visit::Value(node) => {
+                        out.push(node.tag);
+                        match node.tag {
+                            ARRAY | OBJECT => out.extend_from_slice(&size(node.count)?),
+                            STRING => bytes(out, node.data)?,
+                            NUMBER => {
+                                let raw = node.scalar()?.ok_or(Error::Syntax)?;
+                                bytes(out, super::containment::normalized(raw).as_bytes())?;
+                            }
+                            _ => {}
+                        }
+                    }
+                    Visit::Child(parent, index) if parent.tag == OBJECT => {
+                        bytes(out, parent.key(index)?.as_bytes())?;
+                    }
+                    _ => {}
+                }
+                Ok(())
+            },
+        )
+    }
+
     /// Count the bytes a later text projection can retain without creating
     /// that projection. Strings and numbers are already encoded as JSON.
     pub fn text_len(self) -> Result<usize, Error> {
@@ -425,7 +460,7 @@ impl<'a> Node<'a> {
         descend: impl Fn(Self) -> bool,
         mut emit: impl FnMut(Visit<'a>) -> Result<(), Error>,
     ) -> Result<(), Error> {
-        let mut parents = Vec::new();
+        let mut parents = smallvec::SmallVec::<[(Self, usize); 4]>::new();
         let mut node = self;
         loop {
             emit(Visit::Value(node))?;

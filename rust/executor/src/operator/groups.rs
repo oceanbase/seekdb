@@ -955,8 +955,9 @@ pub(super) fn hash_set_op<E: From<Error> + From<MemoryLimit>>(
 ) -> Result<(), E> {
     use sql_types::query::SetOperator;
     let mut retained = budget.reserve();
-    if keys.iter().any(|k| layout.column(k.slot.0).is_some_and(|c| c.sql_type.record_fields().is_some())) {
-        // A record's original representation is visible to image operators.
+    if keys.iter().any(|k| layout.column(k.slot.0).is_some_and(|c|
+        c.sql_type.record_fields().is_some() || c.sql_type.builtin() == Some(Oid::JSONB))) {
+        // Record images and JSONB numeric scales remain visible in output.
         // Keep one left-side representative, even when ALL emits it repeatedly.
         let intersect = matches!(operator, SetOperator::Intersect | SetOperator::IntersectAll);
         let mut groups = tuple_hash::Table::new(budget);

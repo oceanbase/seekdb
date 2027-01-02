@@ -350,3 +350,50 @@ fn binary_order_resumes_after_equal_nested_children() {
     assert_eq!(compare(r#"{"z":0}"#, r#"{"aa":0}"#), 25);
     assert_eq!(compare("-0.00000000000000000001", "-0.00000000000000000002"), 1);
 }
+
+#[test]
+fn equality_keys_match_jsonb_comparison_across_scales_and_container_boundaries() {
+    let documents = [
+        "null",
+        "false",
+        "true",
+        "0",
+        "-0.000",
+        "1.0",
+        "1.00",
+        "1e0",
+        "100",
+        "100.00",
+        r#""1""#,
+        r#""1.00""#,
+        r#""\u0031""#,
+        "[]",
+        "[null]",
+        "{}",
+        "[1,2]",
+        "[12]",
+        "[1.00,2]",
+        r#"["a","bc"]"#,
+        r#"["ab","c"]"#,
+        r#"{"ab":"c"}"#,
+        r#"{"a":"bc"}"#,
+        r#"{"x":[10,{"y":-0.0300}],"k":1}"#,
+        r#"{"k":1.00,"x":[10.0,{"y":-3e-2}]}"#,
+    ]
+    .map(|s| jsonb::encode(s).unwrap());
+    let keys = documents.each_ref().map(|bytes| {
+        let mut key = Vec::new();
+        jsonb::Node::root(bytes)
+            .unwrap()
+            .append_equality_key(&mut key)
+            .unwrap();
+        key
+    });
+    for (i, a) in documents.iter().enumerate() {
+        for (j, b) in documents.iter().enumerate() {
+            let a = jsonb::Node::root(a).unwrap();
+            let b = jsonb::Node::root(b).unwrap();
+            assert_eq!(keys[i] == keys[j], a.compare(b).unwrap() == 0, "{i} vs {j}");
+        }
+    }
+}

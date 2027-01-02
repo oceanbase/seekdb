@@ -22,7 +22,14 @@ fn integer_hash(value: i64) -> u32 {
     hash_integer_extended(value, 0) as u32
 }
 
-fn field_hash(value: &ScalarValue, ty: Oid) -> Result<u32, Error> {
+fn append_field(equality: &mut Vec<u8>, value: &ScalarValue, ty: Oid) -> Result<u32, Error> {
+    if ty == Oid::JSONB && !value.is_null() {
+        let start = equality.len();
+        equality.push(5);
+        value.append_jsonb_equality_key(equality)?;
+        return Ok(hash_bytes_extended(&equality[start..], 0) as u32);
+    }
+    super::append_field_key(equality, value)?;
     if value.is_null() {
         return Ok(0);
     }
@@ -72,15 +79,13 @@ fn tuple_hash(
             let values = physical_expr::record::expand(value, types)?;
             let mut record = 0u32;
             for (v, (_, field)) in values.iter().zip(fields) {
-                super::append_field_key(equality, v)?;
                 record = record
                     .wrapping_mul(31)
-                    .wrapping_add(field_hash(v, field.oid())?);
+                    .wrapping_add(append_field(equality, v, field.base_type().oid())?);
             }
             record
         } else {
-            super::append_field_key(equality, value)?;
-            field_hash(value, ty.oid())?
+            append_field(equality, value, ty.base_type().oid())?
         };
         hash = hash.rotate_left(1) ^ component;
     }
@@ -162,7 +167,11 @@ impl<V> Table<V> {
         keys: &[SortKey],
         create: impl FnOnce() -> Result<(V, usize), Error>,
     ) -> Result<&mut V, E> {
+        let previous = self.key.capacity();
         let hash = tuple_hash(row, layout, keys, &mut self.key)?;
+        if self.key.capacity() > previous {
+            self.retained.grow(self.key.capacity() - previous)?;
+        }
         if self.members >= self.slots.len() * 9 / 10 {
             let size = (self.slots.len() * 2).max(2);
             // Under pressure, avoid doubling the table for another row

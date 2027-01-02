@@ -180,6 +180,13 @@ impl ScalarValue {
         }
     }
 
+    pub fn append_jsonb_equality_key(&self, out: &mut Vec<u8>) -> Result<(), Error> {
+        let data = self.json_storage(Oid::JSONB)?;
+        jsonb::Node::root(&data)
+            .and_then(|node| node.append_equality_key(out))
+            .map_err(|_| Error::InvalidRow)
+    }
+
     /// SQL jsonb_cmp exposes the integer result. Ordering operators use its sign.
     pub fn compare_jsonb(&self, other: &Self) -> Result<i32, Error> {
         let left = self.json_storage(Oid::JSONB)?;

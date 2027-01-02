@@ -2504,6 +2504,12 @@ impl<'a, C: PlanCatalog> PhysicalPlanBuilder<'a, C> {
                 || (matches!(node, LogicalPlan::Scan { .. }) && !catalog.sort_enabled()
                     && spec.group_sets.is_empty() && !spec.group_keys.is_empty()
                     && spec.can_hash_group_inputs())
+                // An unordered JSONB group can compare a normalized key once
+                // per input instead of walking both documents at each sort comparison.
+                || (matches!(node, LogicalPlan::Scan { .. }) && spec.order.is_empty()
+                    && spec.group_sets.is_empty() && spec.group_keys.iter().any(|key|
+                        key.expression.sql_type().is_some_and(|ty| ty.builtin() == Some(sql_types::Oid::JSONB)))
+                    && spec.can_hash_group_inputs())
                 || spec.groups_expanded_rows()
                 || (!spec.group_keys.is_empty() && spec.group_sets.is_empty() && spec.order.is_empty()
                     && spec.can_hash_group_inputs()
