@@ -180,6 +180,10 @@ fn escaped(byte: u8) -> Option<char> {
     })
 }
 
+pub(super) fn needs_escape(text: &str) -> bool {
+    text.bytes().any(|byte| escaped(byte).is_some())
+}
+
 /// Include the quotes and the extra bytes needed to escape a decoded key.
 pub(super) fn quoted_len(text: &str) -> usize {
     text.bytes().fold(text.len() + 2, |len, byte| {

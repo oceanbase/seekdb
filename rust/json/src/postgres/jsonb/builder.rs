@@ -47,50 +47,108 @@ pub enum Scalar<'a> {
     Text(&'a str),
 }
 
-/// Feed decoded SQL scalars into the same directory builder as JSON input.
-/// Object keys are decoded text. All values, including shadowed duplicates,
-/// are checked before the directory selects the last value for each key.
+/// SQL arguments form a single container. Borrow the scalar inputs until
+/// the key order is known, then write directly into the final image.
 #[derive(Default)]
-pub struct ScalarBuilder<'a>(Builder<'a>);
+pub struct ScalarBuilder<'a> {
+    fields: SmallVec<[(&'a str, Scalar<'a>); 4]>,
+    keys: usize,
+}
 
 impl<'a> ScalarBuilder<'a> {
     pub fn push(&mut self, key: Option<&'a str>, value: Scalar<'a>) -> Result<(), Error> {
-        use std::io::Write;
-        let b = &mut self.0;
-        if b.bytes.is_empty() {
-            b.bytes.reserve(32);
+        // Check even the values that a later occurrence of the key shadows.
+        if key.is_some_and(|k| k.contains('\0'))
+            || matches!(&value, Scalar::Text(s) if s.contains('\0'))
+        {
+            return Err(Error::NullCharacter);
         }
-        if let Some(key) = key {
-            if key.contains('\0') {
-                return Err(Error::NullCharacter);
-            }
-            b.keys.push(Cow::Borrowed(key));
-        }
-        match value {
-            Scalar::Null => b.bytes.push(NULL),
-            Scalar::Boolean(flag) => b.bytes.push(if flag { TRUE } else { FALSE }),
-            Scalar::Integer(n) => {
-                b.bytes.push(NUMBER);
-                write!(b.bytes, "{n}").map_err(|_| Error::NumberRange)?;
-            }
-            Scalar::Text(text) => {
-                b.scratch.clear();
-                quoted(text, &mut b.scratch)?;
-                b.bytes.push(STRING);
-                b.bytes.extend_from_slice(b.scratch.as_bytes());
-            }
-        }
-        b.seal();
+        self.keys += usize::from(key.is_some());
+        self.fields.push((key.unwrap_or_default(), value));
         Ok(())
     }
 
     pub fn finish(mut self, object: bool) -> Result<Vec<u8>, Error> {
-        let count = self.0.values.len();
-        if self.0.keys.len() != if object { count } else { 0 } {
+        use std::io::Write;
+        if self.keys != if object { self.fields.len() } else { 0 } {
             return Err(Error::Syntax);
         }
-        self.0.close(object, count)?;
-        self.0.finish()
+        if object && self.keys > 1 {
+            // Stable sorting in reverse input order puts the last value first.
+            self.fields.reverse();
+            self.fields.sort_by(|(a, _), (b, _)| (a.len(), a).cmp(&(b.len(), b)));
+            self.fields.dedup_by(|a, b| a.0 == b.0);
+        }
+        let n = self.fields.len();
+        let slots = if object { 2 * n } else { n };
+        let payload = 2 + super::payload_start(n, slots);
+        let mut out = Vec::with_capacity(payload + 8 * n + 16);
+        out.push(VERSION);
+        out.push(if object { OBJECT } else { ARRAY });
+        out.extend_from_slice(&size(n)?);
+        let mut slot = out.len();
+        out.resize(payload, 0);
+        let mut text_len = 2 + 2 * n.saturating_sub(1);
+        if object {
+            for (key, _) in &self.fields {
+                out.extend_from_slice(key.as_bytes());
+                write_end(&mut out, &mut slot, payload)?;
+                if n >= SIZED_CONTAINER {
+                    text_len += crate::postgres::escape::quoted_len(key) + 2;
+                }
+            }
+        }
+        let mut scratch = String::new();
+        for (_, value) in self.fields {
+            let start = out.len();
+            match value {
+                Scalar::Null => out.push(NULL),
+                Scalar::Boolean(flag) => out.push(if flag { TRUE } else { FALSE }),
+                Scalar::Integer(n) => {
+                    out.push(NUMBER);
+                    write!(out, "{n}").map_err(|_| Error::NumberRange)?;
+                }
+                Scalar::Text(text) => {
+                    out.push(STRING);
+                    if crate::postgres::escape::needs_escape(text) {
+                        scratch.clear();
+                        crate::postgres::escape::append_quoted(text, &mut scratch);
+                        out.extend_from_slice(scratch.as_bytes());
+                    } else {
+                        unescaped(text, &mut out);
+                    }
+                }
+            }
+            write_end(&mut out, &mut slot, payload)?;
+            if n >= SIZED_CONTAINER {
+                text_len += scalar_len(out[start], out.len() - start);
+            }
+        }
+        if n >= SIZED_CONTAINER {
+            out[slot..payload].copy_from_slice(&size(text_len)?);
+        }
+        Ok(out)
+    }
+}
+
+fn write_end(out: &mut [u8], slot: &mut usize, payload: usize) -> Result<(), Error> {
+    let end = size(out.len() - payload)?;
+    out[*slot..*slot + 4].copy_from_slice(&end);
+    *slot += 4;
+    Ok(())
+}
+
+fn unescaped(text: &str, out: &mut Vec<u8>) {
+    out.push(b'"');
+    out.extend_from_slice(text.as_bytes());
+    out.push(b'"');
+}
+
+fn scalar_len(tag: u8, len: usize) -> usize {
+    match tag {
+        NULL | TRUE => 4,
+        FALSE => 5,
+        _ => len - 1,
     }
 }
 
@@ -127,9 +185,7 @@ impl<'a> Builder<'a> {
                 self.bytes.push(STRING);
                 if let Cow::Borrowed(raw) = s {
                     // The lexer borrows the contents only when no escapes occur.
-                    self.bytes.push(b'"');
-                    self.bytes.extend_from_slice(raw.as_bytes());
-                    self.bytes.push(b'"');
+                    unescaped(raw, &mut self.bytes);
                 } else {
                     self.scratch.clear();
                     quoted(&s, &mut self.scratch)?;
@@ -183,11 +239,7 @@ impl<'a> Builder<'a> {
 
     fn seal(&mut self) {
         let mut chain = self.piece();
-        chain.text_len = match self.bytes[self.bytes.len() - chain.len] {
-            NULL | TRUE => 4,
-            FALSE => 5,
-            _ => chain.len - 1,
-        };
+        chain.text_len = scalar_len(self.bytes[self.bytes.len() - chain.len], chain.len);
         self.values.push(chain);
     }
 
