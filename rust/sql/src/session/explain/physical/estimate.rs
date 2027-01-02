@@ -359,8 +359,12 @@ impl Description<'_> {
             .iter_mut()
             .filter_map(|step| step.estimate.as_mut())
         {
-            estimate.startup = (estimate.startup * 100.0).round() / 100.0;
-            estimate.total = (estimate.total * 100.0).round() / 100.0;
+            // Scaling an already integral cost can overflow without improving precision.
+            for cost in [&mut estimate.startup, &mut estimate.total] {
+                if cost.fract() != 0.0 {
+                    *cost = (*cost * 100.0).round() / 100.0;
+                }
+            }
         }
     }
 }
