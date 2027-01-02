@@ -302,7 +302,7 @@ impl TabletStore {
             selected.tables.iter().filter_map(|t| t.layout())
                 .max_by_key(|schema| schema.generation()).cloned()
         };
-        let mut writer = self.row_writer(tablet)?.with_layout(layout).map_err(Error::sstable)?;
+        let mut writer = self.layout_writer(tablet, layout)?;
         let mut removed = 0;
         writer.merge_ranges::<MergeError>(
             &selected.tables,

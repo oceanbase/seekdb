@@ -405,6 +405,22 @@ impl super::TabletStore {
         self.writer_with_limit(tablet, 4096)
     }
 
+    /// Larger blocks amortize decompression during scans of narrow tables.
+    /// Retain smaller blocks on wide tables to limit point read amplification.
+    pub(super) fn layout_writer(
+        &self,
+        tablet: transaction::TabletId,
+        layout: Option<std::sync::Arc<storage_row::Layout>>,
+    ) -> Result<storage::sstable::RowWriter<'_>, Error> {
+        let Some(layout) = layout else { return self.row_writer(tablet) };
+        let writer = if layout.columns().len() <= 8 {
+            self.writer_with_limit(tablet, 16 * 1024)?
+        } else {
+            self.row_writer(tablet)?
+        };
+        writer.with_layout(Some(layout)).map_err(Error::sstable)
+    }
+
     /// Pending rows keep their complete image across uncommitted schema
     /// changes. Group wide images so a scan can amortize decompression.
     pub(super) fn pending_writer(

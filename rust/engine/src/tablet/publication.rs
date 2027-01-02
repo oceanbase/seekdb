@@ -423,7 +423,7 @@ impl TabletStore {
         }
 
         let columnar = layout.is_some();
-        let mut writer = self.row_writer(tablet)?.with_layout(layout).map_err(Error::sstable)?;
+        let mut writer = self.layout_writer(tablet, layout)?;
         let mut pending = None;
         for row in rows.by_ref() {
             let row = row.map_err(Error::transaction)?;
