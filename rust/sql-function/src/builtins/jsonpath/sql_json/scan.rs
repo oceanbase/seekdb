@@ -340,23 +340,42 @@ impl Branch {
         let rhs = charset::decode_utf8(code.get(literal.clone()).ok_or(Error::InvalidProgram)?)
             .map_err(|_| Error::InvalidText)?;
         let kind = Item::new(rhs).kind();
+        let integer = pg::jsonb::UnsignedInteger::read(rhs.as_bytes());
+        let key = match fields {
+            FilterInput::Fields { keys, len: 1 } => {
+                let span = &keys[0];
+                Some(
+                    code.get(span.start as usize..span.end as usize)
+                        .ok_or(Error::InvalidProgram)?,
+                )
+            }
+            _ => None,
+        };
         while !self.indices.is_empty() {
             let index = self.indices.start;
             let child = self.child(parent, index)?;
             // Match the depth of Execution::test_op. Only consume a
             // proven scalar comparison. A miss or lax array expansion
             // must resume at this child, not at its following sibling.
-            let Some(value) = fields.project(child, code)? else {
-                break;
+            let value = match key {
+                Some(name) => child.member(name).map_err(invalid)?,
+                None => fields.project(child, code)?,
             };
-            if value.kind() != kind {
-                break;
-            }
-            let lhs = value
-                .scalar()
-                .map_err(invalid)?
-                .ok_or(Error::InvalidProgram)?;
-            let matched = predicate::compare_scalars(op, lhs, rhs)?;
+            let Some(value) = value else { break };
+            let matched = if let Some((a, b)) =
+                integer.and_then(|b| value.unsigned_integer().map(|a| (a, b)))
+            {
+                predicate::matches_order(op, a.cmp(&b))
+            } else {
+                if value.kind() != kind {
+                    break;
+                }
+                let lhs = value
+                    .scalar()
+                    .map_err(invalid)?
+                    .ok_or(Error::InvalidProgram)?;
+                predicate::compare_scalars(op, lhs, rhs)?
+            };
             self.indices.start += 1;
             if matched && emit(index, child)? {
                 return Ok(true);

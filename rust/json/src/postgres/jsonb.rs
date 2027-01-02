@@ -17,7 +17,7 @@
 //! Scalars retain their exact JSON spelling so reading a decimal never rounds it.
 mod builder;
 mod ordering;
-pub use ordering::compare;
+pub use ordering::{compare, UnsignedInteger};
 use super::{Error, Subscript};
 pub use builder::{encode, encode_with_budget, Scalar, ScalarBuilder};
 

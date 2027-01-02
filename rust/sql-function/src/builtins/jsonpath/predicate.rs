@@ -105,7 +105,8 @@ pub(super) fn compare_scalars(op: &str, left: &str, right: &str) -> Result<bool>
     Ok(matches_order(op, order))
 }
 
-fn matches_order(op: &str, ord: Ordering) -> bool {
+#[inline]
+pub(super) fn matches_order(op: &str, ord: Ordering) -> bool {
     match op {
         "==" => ord == Ordering::Equal,
         "!=" => ord != Ordering::Equal,

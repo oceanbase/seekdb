@@ -148,35 +148,49 @@ impl<'a> Node<'a> {
     }
 }
 
-// JSONB and JSONPath store normalized decimals. Computed operands can
-// still contain exponents or negative zero, which need the input parser.
-enum DecimalShape {
-    UnsignedInteger,
-    SignedOrFractional,
+/// Canonical nonnegative integer digits in numeric order. A literal can
+/// be checked once, then compared to each binary item without expanding
+/// its number, decoding UTF-8 or converting through a machine integer.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct UnsignedInteger<'a>(usize, &'a [u8]);
+
+impl<'a> UnsignedInteger<'a> {
+    #[inline]
+    pub fn read(bytes: &'a [u8]) -> Option<Self> {
+        (!bytes.is_empty()
+            && bytes.len() <= 131_072
+            && (bytes.len() == 1 || bytes[0] != b'0')
+            && bytes.iter().all(u8::is_ascii_digit))
+        .then_some(Self(bytes.len(), bytes))
+    }
 }
 
-fn normalized_decimal(raw: &str) -> Option<DecimalShape> {
+impl<'a> Node<'a> {
+    #[inline]
+    pub fn unsigned_integer(self) -> Option<UnsignedInteger<'a>> {
+        if self.tag == NUMBER {
+            UnsignedInteger::read(self.data)
+        } else {
+            None
+        }
+    }
+}
+
+// Computed operands with exponents or negative zero need the input parser.
+fn normalized_decimal(raw: &str) -> bool {
     let digits = raw.strip_prefix('-').unwrap_or(raw);
     let (whole, fraction) = match digits.split_once('.') {
-        Some((_, "")) => return None,
+        Some((_, "")) => return false,
         Some(parts) => parts,
         None => (digits, ""),
     };
-    if whole.is_empty()
-        || whole.len() > 131_072
-        || fraction.len() > 16_383
-        || (whole.len() > 1 && whole.starts_with('0'))
-        || !whole.as_bytes().iter().all(u8::is_ascii_digit)
-        || !fraction.as_bytes().iter().all(u8::is_ascii_digit)
-        || (raw.starts_with("-0") && fraction.bytes().all(|b| b == b'0'))
-    {
-        return None;
-    }
-    Some(if fraction.is_empty() && digits.len() == raw.len() {
-        DecimalShape::UnsignedInteger
-    } else {
-        DecimalShape::SignedOrFractional
-    })
+    !whole.is_empty()
+        && whole.len() <= 131_072
+        && fraction.len() <= 16_383
+        && (whole.len() == 1 || !whole.starts_with('0'))
+        && whole.as_bytes().iter().all(u8::is_ascii_digit)
+        && fraction.as_bytes().iter().all(u8::is_ascii_digit)
+        && !(raw.starts_with("-0") && fraction.bytes().all(|b| b == b'0'))
 }
 
 /// Text-only consumers, including array elements, use the same ordering.
@@ -186,12 +200,14 @@ pub fn compare(left: &str, right: &str) -> Result<Ordering, Error> {
     }
     match (left.as_bytes().first(), right.as_bytes().first()) {
         (Some(b'-' | b'0'..=b'9'), Some(b'-' | b'0'..=b'9')) => {
-            match (normalized_decimal(left), normalized_decimal(right)) {
-                (Some(DecimalShape::UnsignedInteger), Some(DecimalShape::UnsignedInteger)) => {
-                    return Ok((left.len(), left).cmp(&(right.len(), right)))
-                }
-                (Some(_), Some(_)) => return Ok(number(left, right)),
-                _ => {}
+            if let (Some(a), Some(b)) = (
+                UnsignedInteger::read(left.as_bytes()),
+                UnsignedInteger::read(right.as_bytes()),
+            ) {
+                return Ok(a.cmp(&b));
+            }
+            if normalized_decimal(left) && normalized_decimal(right) {
+                return Ok(number(left, right));
             }
         }
         (Some(b'"'), Some(b'"')) => {
