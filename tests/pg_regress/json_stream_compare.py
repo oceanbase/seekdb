@@ -191,8 +191,11 @@ def compare(sessions, workloads, rounds):
             setup += "SET LOCAL work_mem = '64kB';"
             if group == "sparse_dml":
                 cleanup += drop
-        elif group in ("committed", "isolated", "entropy", "sparse", "ordering", "construction", "subtree", "selection"):
-            if group == "selection":
+        elif group in ("committed", "isolated", "entropy", "sparse", "ordering", "construction", "subtree", "selection", "scan"):
+            if group == "scan":
+                # 16384 stored rows, with the same SQL and schema as committed-many.
+                setup, queries, drop = storage_workload(64, many_only=True)
+            elif group == "selection":
                 setup, queries, drop = selection_workload()
             elif group == "subtree":
                 setup, queries, drop = subtree_workload()
@@ -238,8 +241,8 @@ def main():
     parser.add_argument("--sql-cpu", type=int, help="pin only each SQL serving thread to this Linux CPU")
     groups = ("controls", "chained", "projection", "batch")
     parser.add_argument(
-        "--workloads", nargs="+", choices=groups + ("filters", "first", "ranges", "typed", "storage", "committed", "isolated", "entropy", "sparse", "sparse_tx", "sparse_dml", "sparse_insert", "ordering", "construction", "subtree", "selection"),
-        default=groups, help="committed, isolated, entropy, ordering, construction, subtree, selection, sparse and sparse_dml create and drop persistent fixtures in test databases",
+        "--workloads", nargs="+", choices=groups + ("filters", "first", "ranges", "typed", "storage", "committed", "isolated", "entropy", "sparse", "sparse_tx", "sparse_dml", "sparse_insert", "ordering", "construction", "subtree", "selection", "scan"),
+        default=groups, help="committed, isolated, entropy, ordering, construction, subtree, selection, scan, sparse and sparse_dml create and drop persistent fixtures in test databases",
     )
     args = parser.parse_args()
     labels, pids, _ = zip(*args.server)

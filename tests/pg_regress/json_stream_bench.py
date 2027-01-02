@@ -35,7 +35,7 @@ def default_items(workload):
     return 100000
 
 
-def storage_workload(items, *, large_only=False, entropy=False):
+def storage_workload(items, *, large_only=False, entropy=False, many_only=False):
     def padding(label, length):
         if not entropy or not length:
             return f"repeat('{label}', {length})"
@@ -56,7 +56,7 @@ def storage_workload(items, *, large_only=False, entropy=False):
         ("unused", 0, 1048576, items),
         ("many", 0, 0, items * 256),
     ):
-        if large_only and label != "large":
+        if (large_only and label != "large") or (many_only and label != "many"):
             continue
         name = f"json_storage_{label}"
         tables.append(name)
