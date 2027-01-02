@@ -78,6 +78,9 @@ struct Child {
 }
 
 struct Entries {
+    prefix_len: usize,
+    // The first four bytes after the common prefix, in fence order.
+    heads: Vec<u32>,
     keys: Vec<u8>,
     children: Vec<Child>,
 }
@@ -89,12 +92,40 @@ pub(super) struct Directory {
 }
 
 impl Entries {
-    fn key(&self, child: &Child) -> &[u8] {
-        &self.keys[child.key.start as usize..child.key.end as usize]
+    fn head(bytes: &[u8]) -> u32 {
+        if let Some(word) = bytes.first_chunk() {
+            return u32::from_be_bytes(*word);
+        }
+        let mut word = [0; 4];
+        word[..bytes.len()].copy_from_slice(bytes);
+        u32::from_be_bytes(word)
+    }
+
+    fn bound(&self, key: &[u8], upper: bool) -> usize {
+        use std::cmp::Ordering;
+        let prefix = &self.keys[..self.prefix_len];
+        match prefix.cmp(&key[..key.len().min(prefix.len())]) {
+            Ordering::Greater => return 0,
+            Ordering::Less => return self.children.len(),
+            Ordering::Equal => {}
+        }
+        // Search the small contiguous array first. Padding and truncation
+        // preserve order, but ties always need the full suffix comparison.
+        let key = &key[self.prefix_len..];
+        let head = Self::head(key);
+        let first = self.heads.partition_point(|&v| v < head);
+        if self.heads.get(first) != Some(&head) {
+            return first;
+        }
+        let count = self.heads[first..].partition_point(|&v| v == head);
+        first + self.children[first..first + count].partition_point(|child| {
+            let fence = &self.keys[child.key.start as usize..child.key.end as usize];
+            if upper { fence <= key } else { fence < key }
+        })
     }
 
     fn read(&self, reader: &SpanReader, lo: &[u8], probe: Probe<'_>) -> Result<Read> {
-        let first = self.children.partition_point(|child| self.key(child) < lo);
+        let first = self.bound(lo, false);
         if first == self.children.len() {
             return Ok(Read::Done);
         }
@@ -102,7 +133,7 @@ impl Entries {
             Probe::First(point, visit) => (first + 1, point, Some(visit)),
             // Include the following child when a repeated physical key spans a fence.
             Probe::Through { hi, point } => {
-                let last = self.children.partition_point(|child| self.key(child) <= hi);
+                let last = self.bound(hi, true);
                 ((last + 1).min(self.children.len()), point, None)
             }
         };
@@ -185,26 +216,42 @@ pub(super) fn read(item: &Entry<'_>, lo: &[u8], probe: Probe<'_>) -> Result<Read
         return Ok(Read::Whole);
     };
     // The checked suffix bounds all key and filter bytes in this directory.
-    let mut keys = Vec::with_capacity(suffix.len());
-    let mut children = Vec::new();
+    let mut fences = Vec::new();
+    let mut bytes = 0;
     macro_block::directory(
         &suffix,
         item.object.reference().length.get() as usize,
         |key, span, filter| {
-            let start = keys.len() as u32;
-            keys.extend_from_slice(key);
-            let end = keys.len() as u32;
-            keys.extend_from_slice(filter);
-            children.push(Child {
-                key: start..end,
-                span,
-            });
+            bytes += key.len() + filter.len();
+            fences.push((key, span, filter));
         },
     )?;
-    children.shrink_to_fit();
-    keys.shrink_to_fit();
-    let entries = Entries { keys, children };
+    // The validated fences are sorted. Their extremes determine the
+    // prefix shared by every key, including keys with multiple versions.
+    let prefix = match (fences.first(), fences.last()) {
+        (Some((first, ..)), Some((last, ..))) => {
+            let len = first.iter().zip(*last).take_while(|(a, b)| a == b).count();
+            &first[..len]
+        }
+        _ => &[][..],
+    };
+    let prefix_len = prefix.len();
+    let mut keys = Vec::with_capacity(bytes - prefix_len * fences.len() + prefix_len);
+    keys.extend_from_slice(prefix);
+    let mut children = Vec::with_capacity(fences.len());
+    let mut heads = Vec::with_capacity(fences.len());
+    for (key, span, filter) in fences {
+        let suffix = &key[prefix_len..];
+        heads.push(Entries::head(suffix));
+        let start = keys.len() as u32;
+        keys.extend_from_slice(suffix);
+        let end = keys.len() as u32;
+        keys.extend_from_slice(filter);
+        children.push(Child { key: start..end, span });
+    }
+    let entries = Entries { prefix_len, heads, keys, children };
     let bytes = size_of::<Directory>()
+        + entries.heads.capacity() * size_of::<u32>()
         + entries.keys.capacity()
         + entries.children.capacity() * size_of::<Child>();
     // A failed reservation cannot make subsequent probes read the whole macroblock.
