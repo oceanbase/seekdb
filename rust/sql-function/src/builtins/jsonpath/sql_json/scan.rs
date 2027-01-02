@@ -163,46 +163,66 @@ impl Tail {
     }
 }
 
-// Once the first item matches, a lax array filter comparing a short
-// field chain with a literal has no later variable, method or arithmetic
-// errors to report. Require an actual object prefix and leave enough
-// depth for the predicate and implicit array expansion.
-pub(in crate::builtins::jsonpath) fn can_stop_after_match(
-    mut node: Document<'_>,
-    path: &Program<'_>,
+// Only a literal comparison against the current item or a short
+// member chain is safe here. An arbitrary predicate could raise an
+// error on a later sibling even after the first match.
+pub(in crate::builtins::jsonpath) fn first_filtered<'a>(
+    exec: &Execution<'a>,
+    array: Document<'a>,
+    steps: Steps<'a>,
+    data: &[u8],
     code: &[u8],
-) -> Result<bool> {
-    if !path.lax {
-        return Ok(false);
+    exists: bool,
+) -> Result<Option<ScalarValue>> {
+    if !exec.lax {
+        return Ok(None);
     }
-    let Op::Chain(base, mut steps) = path.expr.read().map_err(invalid)? else {
-        return Ok(false);
+    let mut branch = Branch::new(array, steps, data, code, None, false)?;
+    if !matches!(
+        branch.tail,
+        Tail::Compare {
+            fields: FilterInput::Current | FilterInput::Fields { .. },
+            ..
+        }
+    ) {
+        return Ok(None);
+    }
+
+    let mut result = if exists {
+        ScalarValue::boolean(false)
+    } else {
+        ScalarValue::NULL
     };
-    if !matches!(base.read().map_err(invalid)?, Op::Root) {
-        return Ok(false);
-    }
-    for _ in 0..MAX_DIRECT_STEPS / 2 {
-        match steps.split_first().map_err(invalid)? {
-            Some((Access::Field(key), tail)) => {
-                let Some(child) = node.member(key.as_bytes()).map_err(invalid)? else {
-                    return Ok(false);
-                };
-                node = child;
-                steps = tail;
+    let mut emit = |item: Item<'_>| {
+        result = if exists {
+            ScalarValue::boolean(true)
+        } else {
+            first_output(&item, &mut exec.reserve(0)?)?
+        };
+        Ok(true)
+    };
+    while let Some(child) = branch.next_child(array, code, exec)? {
+        match child {
+            Child::Matched(node) => {
+                emit(Item::from_node(node)?)?;
+                break;
             }
-            Some((Access::Elements, tail)) if node.kind() == "array" => {
-                return Ok(matches!(
-                    Tail::read(tail, code)?,
-                    Tail::Compare {
-                        fields: FilterInput::Current | FilterInput::Fields { .. },
-                        ..
-                    }
-                ));
+            Child::Evaluate(node) => {
+                // Mixed types and nested arrays need the visitor at this
+                // exact child. Resume the same branch if it did not match.
+                if exec.walk(
+                    Item::from_node(node)?,
+                    steps,
+                    Scope::default(),
+                    &mut emit,
+                    true,
+                )? {
+                    break;
+                }
             }
-            _ => return Ok(false),
         }
     }
-    Ok(false)
+    Ok(Some(result))
 }
 
 enum Child<'a> {
@@ -211,6 +231,29 @@ enum Child<'a> {
 }
 
 impl Branch {
+    fn new(
+        node: Document<'_>,
+        steps: Steps<'_>,
+        data: &[u8],
+        code: &[u8],
+        ranges: Option<RangePosition>,
+        implicit: bool,
+    ) -> Result<Self> {
+        Ok(Self {
+            container: node.position(data).map_err(invalid)?,
+            indices: if ranges.is_some() {
+                0..0
+            } else {
+                0..node.count()
+            },
+            remaining: ranges,
+            singleton: ranges.is_some() && node.kind() != "array",
+            tail: Tail::read(steps, code)?,
+            steps: steps.position(code).map_err(invalid)?,
+            unwrap: !implicit,
+        })
+    }
+
     fn has_terminal(&self) -> bool {
         !self.indices.is_empty() && !matches!(self.tail, Tail::Walk)
     }
@@ -620,19 +663,7 @@ impl Cursor {
                 )
             {
                 let next_steps = if implicit { steps } else { tail };
-                let mut branch = Branch {
-                    container: node.position(data).map_err(invalid)?,
-                    indices: if ranges.is_some() {
-                        0..0
-                    } else {
-                        0..node.count()
-                    },
-                    remaining: ranges,
-                    singleton: ranges.is_some() && node.kind() != "array",
-                    tail: Tail::read(next_steps, code)?,
-                    steps: next_steps.position(code).map_err(invalid)?,
-                    unwrap: !implicit,
-                };
+                let mut branch = Branch::new(node, next_steps, data, code, ranges, implicit)?;
                 let Some(child) = branch.next_child(node, code, &exec)? else {
                     continue;
                 };

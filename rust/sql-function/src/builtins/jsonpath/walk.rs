@@ -24,28 +24,17 @@ const STRIDE: u64 = 10_000_000_000;
 // in addition to one frame per step.
 pub(super) const MAX_DIRECT_STEPS: usize = MAX_EXECUTION_DEPTH - 3;
 
-pub(super) enum Projection<'a> {
+pub(super) enum Projection<'a, 'p> {
     Single(Document<'a>),
     Elements(Document<'a>),
-}
-
-impl<'a> Projection<'a> {
-    // Only a terminal wildcard over a real array can produce multiple
-    // items here. No later step can fail on a subsequent element.
-    pub(super) fn first(self) -> Result<Option<Document<'a>>> {
-        match self {
-            Self::Single(node) => Ok(Some(node)),
-            Self::Elements(array) if array.count() == 0 => Ok(None),
-            Self::Elements(array) => array.child(0).map(Some).map_err(invalid),
-        }
-    }
+    Filter(Document<'a>, Steps<'p>),
 }
 
 #[inline]
-pub(super) fn project_root<'a>(
+pub(super) fn project_root<'a, 'p>(
     root: Document<'a>,
-    expr: Node<'_>,
-) -> Result<Option<Projection<'a>>> {
+    expr: Node<'p>,
+) -> Result<Option<Projection<'a, 'p>>> {
     match expr.read().map_err(invalid)? {
         Op::Root => Ok(Some(Projection::Single(root))),
         Op::Chain(base, steps) if matches!(base.read().map_err(invalid)?, Op::Root) => {
@@ -59,11 +48,11 @@ pub(super) fn project_root<'a>(
 // Leave missing members, implicit array unwrapping and other steps to
 // the interpreter. Its depth limit must still apply to long chains.
 #[inline]
-pub(super) fn project<'a>(
+pub(super) fn project<'a, 'p>(
     mut node: Document<'a>,
-    steps: Option<Steps<'_>>,
+    steps: Option<Steps<'p>>,
     mut depth: usize,
-) -> Result<Option<Projection<'a>>> {
+) -> Result<Option<Projection<'a, 'p>>> {
     let Some(mut steps) = steps else {
         return Ok(Some(Projection::Single(node)));
     };
@@ -79,10 +68,15 @@ pub(super) fn project<'a>(
                 };
                 node = child;
             }
-            Access::Elements
-                if node.kind() == "array" && tail.split_first().map_err(invalid)?.is_none() =>
-            {
-                return Ok(Some(Projection::Elements(node)));
+            Access::Elements if node.kind() == "array" => {
+                return Ok(match tail.split_first().map_err(invalid)? {
+                    None => Some(Projection::Elements(node)),
+                    // Leave room for the comparison and implicit array expansion.
+                    Some((Access::Filter(_), _)) if depth <= MAX_DIRECT_STEPS / 2 => {
+                        Some(Projection::Filter(node, tail))
+                    }
+                    _ => None,
+                });
             }
             _ => return Ok(None),
         }
@@ -465,7 +459,7 @@ impl<'d> Execution<'d> {
             )
     }
 
-    fn walk(
+    pub(super) fn walk(
         &self,
         v: Item<'d>,
         steps: Steps<'d>,

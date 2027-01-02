@@ -418,15 +418,30 @@ fn execute(
         budget - bytes.len(),
     )?;
     if matches!(mode, Mode::First | Mode::Exists) {
-        if let Some(projection) = walk::project_root(exec.root, path.expr)? {
-            let first = projection.first()?;
-            let result = match first {
-                _ if matches!(mode, Mode::Exists) => ScalarValue::boolean(first.is_some()),
-                None => ScalarValue::NULL,
-                Some(node) => first_output(&Item::from_node(node)?, &mut exec.reserve(0)?)?,
-            };
+        use walk::Projection;
+        let exists = matches!(mode, Mode::Exists);
+        let result = match walk::project_root(exec.root, path.expr)? {
+            Some(Projection::Filter(array, steps)) => {
+                sql_json::first_filtered(&exec, array, steps, &document, &bytes, exists)?
+            }
+            Some(Projection::Single(node)) => Some(if exists {
+                ScalarValue::boolean(true)
+            } else {
+                first_output(&Item::from_node(node)?, &mut exec.reserve(0)?)?
+            }),
+            Some(Projection::Elements(array)) => Some(if exists {
+                ScalarValue::boolean(array.count() != 0)
+            } else if array.count() == 0 {
+                ScalarValue::NULL
+            } else {
+                let first = array.child(0).map_err(invalid)?;
+                first_output(&Item::from_node(first)?, &mut exec.reserve(0)?)?
+            }),
+            None => None,
+        };
+        if let Some(value) = result {
             context.control.check()?;
-            return Ok(result);
+            return Ok(value);
         }
     }
     if matches!(mode, Mode::Exists) {
@@ -451,7 +466,6 @@ fn execute(
         match &mut mode {
             Mode::First if count == 1 => {
                 first = first_output(&value, &mut held)?;
-                return sql_json::can_stop_after_match(exec.root, &path, &bytes);
             }
             Mode::Array => {
                 let raw = value.text()?;
