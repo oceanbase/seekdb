@@ -180,7 +180,10 @@ impl Parameters for Locals<'_, '_> {
         }
         let value = match value {
             Datum::Row(..) | Datum::Named(..) if field.is_none() => {
-                frame.composite_parameter(slot)?
+                // Anonymous records have no catalog entry. Keep their field names
+                // and types when the consumer receives only the RECORD OID.
+                frame.composite_parameter(slot)?.with_record_type(&ty)
+                    .map_err(|_| sql_error::invalid_row())?
             }
             Datum::Named(..) | Datum::Row(..) | Datum::Container(Oid::RECORD, ..) => {
                 value.parameter_value(self.host.types(), ty.oid())?
