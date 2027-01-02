@@ -313,6 +313,7 @@ pub struct Session {
     client_id: u32,
     holds_advisory_locks: std::cell::Cell<bool>,
     backend_activity: Option<Arc<crate::system_view::BackendActivity>>,
+    backend_control: Arc<crate::system_view::BackendControl>,
     config: Arc<dyn Configuration>,
     active: Option<Transaction>,
     pub(crate) temporary_locators: RefCell<std::collections::BTreeMap<engine::TabletId, u64>>,
@@ -416,14 +417,19 @@ impl Session {
         client_id: u32,
     ) -> Self {
         let snapshot = config.snapshot();
+        let backend_control = Arc::new(crate::system_view::BackendControl::default());
+        let terminated = Arc::clone(&backend_control);
+        let disconnected: Arc<dyn Fn() -> bool + Send + Sync> =
+            Arc::new(move || terminated.is_terminated() || disconnected());
         Self {
             memory: executor::MemoryBudget::default(),
             instance,
-            disconnected: Arc::new(disconnected),
+            disconnected,
             client_id,
             state: sql_session::SessionState::new(client_id),
             holds_advisory_locks: Default::default(),
             backend_activity: Default::default(),
+            backend_control,
             config,
             active: None,
             temporary_locators: Default::default(),
@@ -479,19 +485,33 @@ impl Session {
         ObjectNames::new(Some(Labels::Live(access)))
     }
 
-    pub fn register_backend(&mut self, pid: i32) {
+    pub fn register_backend(&mut self, pid: i32, on_terminate: impl FnOnce() + Send + 'static) {
         // Startup can open the database before pgwire assigns its backend PID.
         // Never publish the temporary session ID as a backend.
         self.client_id = pid as u32;
         self.state.register_backend(pid as u32, "");
+        self.backend_control.set_wake(Box::new(on_terminate));
         self.backend_activity = Some(Arc::default());
         self.publish_backend();
+    }
+
+    pub fn is_terminated(&self) -> bool {
+        self.backend_control.is_terminated()
+    }
+
+    pub(crate) fn is_self_backend(&self, target: &Arc<crate::system_view::BackendControl>) -> bool {
+        Arc::ptr_eq(&self.backend_control, target)
     }
 
     fn publish_backend(&self) {
         if let (Some(connection), Some(active)) = (&self.instance.connection, &self.backend_activity) {
             self.instance.backends.register(
-                self.client_id as i32, connection, self.settings.session_user(), active.clone(),
+                self.client_id as i32,
+                connection,
+                sql_types::postgres::Oid(self.settings.session_role()),
+                self.settings.session_user(),
+                active.clone(),
+                Arc::clone(&self.backend_control),
             );
         }
     }
@@ -1025,6 +1045,23 @@ impl Session {
     }
 
     pub fn query(
+        &mut self,
+        query: &[u8],
+        prepared: Option<(&PreparedMetadata, &[ScalarValue])>,
+        failed_transaction: bool,
+        emit: impl FnMut(&[crate::SelectColumn], Vec<Vec<ScalarValue>>, ObjectNames<'_>) -> error::Result<()>,
+    ) -> error::Result<Reply> {
+        if self.is_terminated() {
+            return Err(sql_error::Diagnostic::admin_shutdown().into());
+        }
+        let result = self.query_inner(query, prepared, failed_transaction, emit);
+        if self.is_terminated() {
+            return Err(sql_error::Diagnostic::admin_shutdown().into());
+        }
+        result
+    }
+
+    fn query_inner(
         &mut self,
         query: &[u8],
         prepared: Option<(&PreparedMetadata, &[ScalarValue])>,
@@ -2148,14 +2185,12 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        if self.holds_advisory_locks.get() {
-            self.instance.engine().advisory_unlock_all(self.client_id);
-        }
-        if self.backend_activity.is_some() {
-            self.instance.backends.remove(self.client_id as i32);
-        }
         if let Some(tx) = self.active.take() {
             let _ = self.instance.engine().abort(&tx);
+        }
+        self.database_renames.clear();
+        if self.holds_advisory_locks.get() {
+            self.instance.engine().advisory_unlock_all(self.client_id);
         }
         if let Some(namespace) = self.temporary.get() {
             // On shutdown or a failed commit, startup reclaims the namespace.
@@ -2163,6 +2198,11 @@ impl Drop for Session {
                 eprintln!("cannot discard temporary schema {}: {error:?}", namespace.name());
             }
         }
+        self.instance.connection = None;
+        if self.backend_activity.is_some() {
+            self.instance.backends.remove(self.client_id as i32, &self.backend_control);
+        }
+        self.backend_control.mark_exited();
     }
 }
 

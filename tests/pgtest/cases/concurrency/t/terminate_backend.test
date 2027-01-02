@@ -1,0 +1,144 @@
+--disable_query_log
+-- Missing targets, strict NULL handling, and invalid timeouts.
+SELECT pg_terminate_backend(999999999) AS missing_default,
+       pg_terminate_backend(999999999, 100) AS missing_wait,
+       pg_terminate_backend(NULL) IS NULL AS null_pid,
+       pg_terminate_backend(pg_backend_pid(), NULL) IS NULL AS null_timeout;
+--error 22003
+SELECT pg_terminate_backend(999999999, -1);
+--error 22003
+SELECT pg_terminate_backend(pg_backend_pid(), -1);
+
+-- Permission checks against a superuser backend.
+CREATE ROLE terminate_unprivileged;
+SET ROLE terminate_unprivileged;
+--error 42501
+SELECT pg_terminate_backend(pg_backend_pid());
+RESET ROLE;
+SET ROLE pg_signal_backend;
+--error 42501
+SELECT pg_terminate_backend(pg_backend_pid());
+RESET ROLE;
+DROP ROLE terminate_unprivileged;
+
+CREATE TABLE terminate_target(id int primary key, n int);
+INSERT INTO terminate_target VALUES (1, 10);
+
+-- Keep an unrelated connection open across all terminations.
+--connect survivor
+SELECT 1 AS survivor_before;
+
+-- Terminate an idle connection.
+--connect idle_target
+--let $idle_pid = `SELECT pg_backend_pid()`
+--switch default
+--eval SELECT pg_terminate_backend($idle_pid, 5000) AS terminated_idle
+--eval SELECT count(*) AS idle_remaining FROM pg_stat_activity WHERE pid=$idle_pid
+--disconnect idle_target
+
+-- Terminate an idle-in-transaction connection holding writes, row lock, and advisory lock.
+--connect holder
+--let $holder_pid = `SELECT pg_backend_pid()`
+BEGIN;
+INSERT INTO terminate_target VALUES (2, 20);
+UPDATE terminate_target SET n=99 WHERE id=1;
+SELECT pg_advisory_lock(424242) IS NOT NULL AS holder_advisory;
+--switch default
+--eval SELECT pg_terminate_backend($holder_pid, 5000) AS terminated_holder
+--eval SELECT count(*) AS holder_remaining FROM pg_stat_activity WHERE pid=$holder_pid
+--disconnect holder
+SELECT id, n FROM terminate_target ORDER BY id;
+SET lock_timeout='1s';
+UPDATE terminate_target SET n=11 WHERE id=1;
+RESET lock_timeout;
+SELECT pg_try_advisory_lock(424242) AS advisory_free, pg_advisory_unlock(424242) AS advisory_unlocked;
+
+-- Terminate an active pg_sleep query holding uncommitted work.
+--connect sleeper
+--let $sleeper_pid = `SELECT pg_backend_pid()`
+BEGIN;
+INSERT INTO terminate_target VALUES (3, 30);
+--send
+SELECT pg_sleep(60);
+--switch default
+--let $polls = 300
+--let $sleeping = f
+while ($sleeping != t) {
+  --let $sleeping = `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pid=$sleeper_pid AND state='active' AND wait_event_type='Timeout' AND wait_event='PgSleep')`
+  if ($sleeping != t) {
+    --dec $polls
+    if ($polls == 0) {
+      --die missing active PgSleep
+    }
+    --sleep 0.005
+  }
+}
+--eval SELECT pg_terminate_backend($sleeper_pid, 5000) AS terminated_sleeper
+--switch sleeper
+--error 57P01
+--reap
+--switch default
+--disconnect sleeper
+SELECT id, n FROM terminate_target ORDER BY id;
+
+-- Terminate a session blocked on a row lock.
+BEGIN;
+UPDATE terminate_target SET n=12 WHERE id=1;
+--connect waiter
+--let $waiter_pid = `SELECT pg_backend_pid()`
+--send
+UPDATE terminate_target SET n=13 WHERE id=1;
+--connect observer
+--let $polls = 300
+--let $blocked = f
+while ($blocked != t) {
+  --let $blocked = `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pid=$waiter_pid AND wait_event_type='Lock' AND wait_event='transactionid')`
+  if ($blocked != t) {
+    --dec $polls
+    if ($polls == 0) {
+      --die missing lock wait
+    }
+    --sleep 0.005
+  }
+}
+--eval SELECT pg_terminate_backend($waiter_pid, 5000) AS terminated_waiter
+--switch waiter
+--error 57P01
+--reap
+--switch default
+COMMIT;
+--disconnect waiter
+--disconnect observer
+SELECT id, n FROM terminate_target ORDER BY id;
+
+-- Self-termination with timeout > 0 must not hang and must roll back uncommitted work.
+--connect self_target
+--let $self_pid = `SELECT pg_backend_pid()`
+BEGIN;
+INSERT INTO terminate_target VALUES (4, 40);
+SELECT pg_advisory_lock(424243) IS NOT NULL AS self_advisory;
+--error 57P01
+SELECT pg_terminate_backend(pg_backend_pid(), 5000);
+--switch default
+--disconnect self_target
+--let $polls = 200
+--let $alive = 1
+while ($alive != 0) {
+  --let $alive = `SELECT count(*) FROM pg_stat_activity WHERE pid=$self_pid`
+  if ($alive != 0) {
+    --dec $polls
+    if ($polls == 0) {
+      --die self-terminated backend stayed registered
+    }
+    --sleep 0.005
+  }
+}
+SELECT id, n FROM terminate_target ORDER BY id;
+SELECT pg_try_advisory_lock(424243) AS self_advisory_free, pg_advisory_unlock(424243) AS self_advisory_unlocked;
+
+-- Unrelated connection remains unaffected.
+--switch survivor
+SELECT id, n FROM terminate_target ORDER BY id;
+--switch default
+--disconnect survivor
+DROP TABLE terminate_target;

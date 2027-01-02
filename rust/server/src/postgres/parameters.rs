@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{errors, ClientInfo, Login, PgWireError, PgWireResult, ProtocolSession, Session};
+use super::{errors, ClientInfo, Login, PgWireError, PgWireResult, ProtocolSession, QueryHandler, Session};
 use pgwire::api::auth::ServerParameterProvider;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -21,6 +21,9 @@ pub(crate) struct Provider;
 
 impl ServerParameterProvider for Provider {
     fn server_parameters<C: ClientInfo>(&self, client: &C) -> Option<HashMap<String, String>> {
+        if let Some(query) = client.session_extensions().get::<Arc<QueryHandler>>() {
+            query.ensure_registered(client);
+        }
         let session = client.session_extensions().get::<Arc<ProtocolSession>>()?;
         let params = session.lock().parameter_changes();
         Some(
@@ -52,6 +55,9 @@ impl Login {
         client
             .session_extensions()
             .insert(Arc::clone(&self.session));
+        client
+            .session_extensions()
+            .insert(Arc::clone(&self.query));
         Ok(())
     }
 }
