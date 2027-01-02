@@ -264,6 +264,112 @@ runs and contribute no timings to the matrix.
 | `sparse_dml-256_member` | 4.130 | 3.720 | 2.764 | 74.3% | -9.9% | -9.9% | 6.390 | 2.925–4.904 |
 | `sparse_dml-256_stored` | 3.784 | 3.763 | 2.538 | 67.4% | -0.5% | -1.4% | 5.257 | 3.203–4.820 |
 
+## Pending rows written to disk
+
+A separate diagnostic build captured the stack while the wide query
+was slow. It sampled every 128th decompression after the client enabled
+a file marker. The mixed-version scan was reading SSTable microblocks
+through VersionRows. Three examples expanded roughly 600 bytes into
+2,350 bytes each. The 4 KiB target allowed a single such image per
+block. Retaining the whole image lets the owning transaction see a
+schema change before its layout is published.
+
+* 675d2f494d (r258) uses a 32 KiB target for the separate pending
+  run at publication and history rewrite. The ordinary writer keeps
+  its 4 KiB target. This can increase temporary per-reader workspace
+  and the data decompressed for a single key. It adds no resident cache.
+* f7352c7b7f (r259) extracts projected fields before releasing a
+  pinned cell. Only overflow values still need a separate image for
+  projection. Deleted rows keep the full payload.
+
+Use the pendingDriver and pointsDriver entries from the raw archive.
+Save each as a Python file. From the repository root, set S to the
+directory with the labeled binaries, J to an output directory, PG to
+the PostgreSQL bin directory and L to a scratch directory containing
+an initialized, stopped PG19 cluster named db. These scripts use local
+trust authentication and disposable databases. Run pendingDriver
+with `taskset -c 8-13 python3 pending.py r256 r258 pg`, then with
+`r258 r259 pg`. Run pointsDriver with `r256 r259 pg`.
+The driver sets the SeekDB maintenance interval to 200 ms and waits
+1.25 s after loading data before warmup. Schema creation commits first.
+All reads take place in the inserting transaction. This gives background
+writeback time to run. Only the separate engine test explicitly forces
+a flush. Each table reports 72 measurements per query and engine.
+
+The 256-column member and path medians fell 75.0% and 74.0% with
+grouped images. The point miss rose 3.3% in elapsed time and 0.3% in
+CPU time. The additional projection change reduced the wide path CPU
+median by 9.3%. No pending scan in either comparison reached 80%.
+
+| Query | r256 ms | r258 ms | PG ms | Speed | Elapsed change | CPU change | r258 P95 ms | r258 median range (ms) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `0_member` | 4.178 | 3.829 | 0.874 | 22.8% | -8.4% | -9.6% | 5.287 | 3.541–4.199 |
+| `0_stored` | 4.341 | 3.996 | 1.310 | 32.8% | -8.0% | -6.4% | 8.270 | 3.824–7.181 |
+| `64_member` | 7.097 | 4.549 | 1.144 | 25.1% | -35.9% | -36.6% | 6.381 | 4.212–4.968 |
+| `64_stored` | 7.526 | 4.979 | 1.684 | 33.8% | -33.8% | -34.4% | 6.774 | 4.762–6.476 |
+| `256_member` | 26.146 | 6.527 | 2.010 | 30.8% | -75.0% | -75.5% | 8.889 | 6.380–6.778 |
+| `256_stored` | 26.967 | 7.012 | 2.535 | 36.2% | -74.0% | -74.8% | 8.565 | 6.710–7.423 |
+| `point` | 0.658 | 0.626 | 0.271 | 43.3% | -4.9% | -5.8% | 0.949 | 0.598–0.703 |
+| `miss` | 0.482 | 0.498 | 0.237 | 47.7% | +3.3% | +0.3% | 0.655 | 0.441–0.554 |
+
+| Query | r258 ms | r259 ms | PG ms | Speed | Elapsed change | CPU change | r259 P95 ms | r259 median range (ms) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `0_member` | 4.172 | 3.932 | 0.968 | 24.6% | -5.8% | -5.4% | 5.835 | 3.635–4.333 |
+| `0_stored` | 4.301 | 4.311 | 1.468 | 34.1% | +0.2% | -2.0% | 6.100 | 3.822–4.978 |
+| `64_member` | 4.963 | 4.458 | 1.248 | 28.0% | -10.2% | -9.2% | 5.927 | 4.135–4.864 |
+| `64_stored` | 5.433 | 5.330 | 1.833 | 34.4% | -1.9% | -3.7% | 7.409 | 4.753–6.726 |
+| `256_member` | 7.269 | 7.073 | 2.299 | 32.5% | -2.7% | -2.2% | 8.475 | 6.268–8.184 |
+| `256_stored` | 7.466 | 6.966 | 2.591 | 37.2% | -6.7% | -9.3% | 8.728 | 6.418–7.829 |
+| `point` | 0.798 | 0.746 | 0.366 | 49.1% | -6.5% | -3.3% | 1.063 | 0.598–0.832 |
+| `miss` | 0.544 | 0.530 | 0.297 | 56.0% | -2.5% | -2.8% | 0.701 | 0.420–0.593 |
+
+The following IN queries use 64 distinct keys per statement. Each result
+must equal the sum of the requested keys.
+
+| Query | r256 ms | r259 ms | PG ms | Speed | Elapsed change | CPU change | r259 P95 ms | r259 median range (ms) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `0_primary` | 43.364 | 42.081 | 1.113 | 2.6% | -3.0% | -2.2% | 73.139 | 39.171–49.573 |
+| `0_member` | 44.467 | 43.705 | 1.126 | 2.6% | -1.7% | -1.3% | 84.135 | 31.411–65.669 |
+| `0_stored` | 43.603 | 42.799 | 1.145 | 2.7% | -1.8% | +2.2% | 69.689 | 31.881–51.385 |
+| `64_primary` | 48.401 | 44.063 | 1.212 | 2.7% | -9.0% | -9.1% | 89.473 | 34.983–83.983 |
+| `64_member` | 49.698 | 45.702 | 1.287 | 2.8% | -8.0% | -8.6% | 63.609 | 37.091–48.263 |
+| `64_stored` | 49.817 | 45.483 | 1.262 | 2.8% | -8.7% | -9.9% | 57.895 | 37.962–46.939 |
+| `256_primary` | 67.165 | 42.364 | 1.119 | 2.6% | -36.9% | -38.3% | 58.069 | 33.632–50.759 |
+| `256_member` | 71.756 | 46.271 | 1.336 | 2.9% | -35.5% | -36.8% | 58.960 | 36.634–52.943 |
+| `256_stored` | 66.008 | 42.175 | 1.325 | 3.1% | -36.1% | -40.6% | 66.837 | 34.952–55.861 |
+
+Use primaryDriver with the same arguments as pointsDriver for 64
+separate equality predicates sent in one client batch. Each response
+is checked in order. All three thread CPU medians fell while elapsed
+time for the middle width rose 4.6%.
+
+| Query | r256 ms | r259 ms | PG ms | Speed | Elapsed change | CPU change | r259 P95 ms | r259 median range (ms) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `0_lookups` | 39.737 | 38.279 | 8.198 | 21.4% | -3.7% | -2.5% | 49.475 | 32.275–45.471 |
+| `64_lookups` | 38.292 | 40.063 | 9.453 | 23.6% | +4.6% | -1.4% | 60.244 | 34.354–45.743 |
+| `256_lookups` | 44.177 | 41.178 | 12.436 | 30.2% | -6.8% | -4.7% | 93.423 | 38.408–55.528 |
+
+The IN query above did not isolate point lookup performance. The
+archive's planSQL and planOutput show a sequential scan and 1,984
+filtered rows even for sum(id) on r259. A single equality predicate
+uses primary key lookup and a contiguous interval uses a range scan.
+The IN measurements stay in the archive as a separate optimizer issue.
+They are outside the original 80-query denominator.
+
+In the original matrix on r259, 15 queries reached 80% of PG19 speed,
+14 reached parity and 61 were below 60%. Two elapsed medians and
+three CPU medians rose relative to r230. The 256-column sparse_dml
+member and stored-path reads fell 61.9% and 59.3% respectively.
+The archive contains the entire allr259 group.
+
+The r259 build passed 115 Release regressions, 39 recovery cases, 52 API
+checks, 146 storage and engine tests, 38 JSON and expression tests and
+the same differential and pgtest groups as r256. The engine regression
+forces a flush during an open transaction and verifies a reverse range,
+visibility to other sessions, rollback to a savepoint and reads after
+reopening the database. Local downstream outputs still match the
+30/31 baseline. External CI remains pending.
+
 ## Transaction-local catalog reads
 
 A temporary diagnostic on r248 recorded the cache exclusions for one
