@@ -437,6 +437,7 @@ pub(crate) enum ScanValues {
 /// A visible overlay change pins its immutable key until the page is drained.
 pub type SharedChange = (Arc<[u8]>, PointChange);
 
+#[inline]
 fn project_change<'a>(
     row: &'a Version,
     older: impl Iterator<Item = &'a Version>,
@@ -1647,6 +1648,7 @@ impl Rows {
 
     /// Point lookups and scans both visit the newest chain first. A complete
     /// visible image ends the search. Only deltas can need older generations.
+    #[inline]
     fn project_history<'c, T>(
         mut chains: impl Iterator<Item = &'c VersionChain>,
         view: ReadView,
@@ -1930,13 +1932,22 @@ impl Rows {
         if table.older().next().is_none() {
             let rows = table.read_active_range(bounds);
             let mut entries = rows.range(bounds);
-            return std::iter::from_fn(|| if range.reverse { entries.next_back() } else { entries.next() })
+            let mut visible = std::iter::from_fn(|| if range.reverse { entries.next_back() } else { entries.next() })
                 .filter_map(|(key, chain)| {
                     Self::project_history(std::iter::once(chain), view, coverage,
                         |row, older, v| project(key, row, older, v)).transpose()
                 })
-                .take(range.limit)
-                .collect();
+                .take(range.limit);
+            // Most scans request a page. Avoid growing and copying each page
+            // repeatedly, but leave empty ranges allocation-free.
+            let Some(first) = visible.next() else { return Ok(Vec::new()) };
+            let first = first?;
+            let mut page = Vec::with_capacity(range.limit.min(128).min(rows.slot_count()));
+            page.push(first);
+            for row in visible {
+                page.push(row?);
+            }
+            return Ok(page);
         }
         table.read().range(bounds, range.reverse)
             .filter_map(|(key, chains)| {
