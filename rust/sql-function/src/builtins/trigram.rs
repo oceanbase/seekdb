@@ -204,17 +204,29 @@ fn visit_trigrams(
         (a * ALPHABET + b) * ALPHABET + c
     }
 
+    const SYMBOLS: [u8; 256] = {
+        let mut symbols = [0; 256];
+        let mut i = 0;
+        while i < symbols.len() {
+            symbols[i] = match (i as u8).to_ascii_lowercase() {
+                c @ b'a'..=b'z' => c - b'a' + 1,
+                c @ b'0'..=b'9' => c - b'0' + 27,
+                _ => 0,
+            };
+            i += 1;
+        }
+        symbols
+    };
+
     // Chunk boundaries are cancellation points, not word boundaries.
     let mut previous = [0; 2];
     for chunk in text.as_bytes().chunks(TRIGRAM_CHUNK_SIZE) {
         call.context().control.check()?;
         for &byte in chunk {
-            let next = match byte.to_ascii_lowercase() {
-                c @ b'a'..=b'z' => u16::from(c - b'a') + 1,
-                c @ b'0'..=b'9' => u16::from(c - b'0') + 27,
-                _ if previous[1] != 0 => 0,
-                _ => continue,
-            };
+            let next = u16::from(SYMBOLS[usize::from(byte)]);
+            if next == 0 && previous[1] == 0 {
+                continue;
+            }
             visit(encode(previous, next));
             previous = if next == 0 {
                 [0; 2]
