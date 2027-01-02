@@ -293,6 +293,21 @@ impl<C> Generation<C> {
             .count()
     }
 
+    fn parts_in<'a>(
+        &'a self,
+        bounds: (Bound<&[u8]>, Bound<&[u8]>),
+    ) -> impl Iterator<Item = &'a Arc<MemTable<C>>> + use<'a, C> {
+        let start = match bounds.0 {
+            Bound::Unbounded => 0,
+            Bound::Included(key) | Bound::Excluded(key) => self.position(key),
+        };
+        let end = match bounds.1 {
+            Bound::Unbounded => self.extra.len(),
+            Bound::Included(key) | Bound::Excluded(key) => self.position(key),
+        };
+        (start..=end).map(|i| self.at(i))
+    }
+
     fn parts(&self) -> impl DoubleEndedIterator<Item = &Arc<MemTable<C>>> {
         std::iter::once(&self.first).chain(self.extra.iter().map(|part| &part.index))
     }
@@ -437,19 +452,14 @@ impl<C, Cut> Tablet<C, Cut> {
     // Restrict the locks for short scans. The row iterator applies exact
     // inclusivity at either end, including an excluded partition boundary.
     pub fn read_active_range(&self, bounds: (Bound<&[u8]>, Bound<&[u8]>)) -> ActiveRead<'_, C> {
-        let start = match bounds.0 {
-            Bound::Unbounded => 0,
-            Bound::Included(key) | Bound::Excluded(key) => self.active.position(key),
-        };
-        let end = match bounds.1 {
-            Bound::Unbounded => self.active.extra.len(),
-            Bound::Included(key) | Bound::Excluded(key) => self.active.position(key),
-        };
-        ActiveRead(
-            (start..=end)
-                .map(|i| self.active.at(i).read().unwrap())
-                .collect(),
-        )
+        ActiveRead(self.active.parts_in(bounds).map(|m| m.read().unwrap()).collect())
+    }
+
+    /// Keep the same source order as read(), but lock only partitions
+    /// intersecting the scan. Each generation has its own split points.
+    pub fn read_range(&self, bounds: (Bound<&[u8]>, Bound<&[u8]>)) -> Read<'_, C> {
+        let generations = self.generations().chain(std::iter::once(&self.active));
+        Read::new(self.published.iter().chain(generations.flat_map(|g| g.parts_in(bounds))))
     }
 
     pub fn drain(&self) -> Option<Drain<C>> {

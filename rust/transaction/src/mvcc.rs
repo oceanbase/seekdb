@@ -1973,7 +1973,7 @@ impl Rows {
                 .take(range.limit)
                 .collect();
         }
-        table.read().range(bounds, range.reverse)
+        table.read_range(bounds).range(bounds, range.reverse)
             .filter_map(|(key, chains)| {
                 Self::project_history(chains.into_iter().rev(), view, coverage,
                     |row, older, v| project(key, row, older, v)).transpose()

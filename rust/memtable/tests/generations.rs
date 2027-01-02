@@ -440,6 +440,30 @@ fn split_scan_includes_both_boundaries_and_leaves_unrelated_ranges_writable() {
 }
 
 #[test]
+fn split_ranges_merge_generations_without_blocking_unrelated_writes() {
+    use std::ops::Bound::{Excluded, Included};
+    let mut tablet = Tablet::<usize>::default();
+    for offset in [0, 512_u16] {
+        {
+            let mut rows = tablet.write_active();
+            for n in offset..offset + 2048 {
+                rows.reserve_prepared(n.to_be_bytes().into(), (n + offset) as usize);
+            }
+        }
+        let index = tablet.sources().last().unwrap().clone();
+        tablet.apply_admission_update(index.wait_for_admission(1).unwrap());
+        if offset == 0 {
+            drop(tablet.freeze(|| Some(1)).unwrap());
+        }
+    }
+    let bounds = (Excluded(&[3, 255][..]), Included(&[4, 1][..]));
+    let read = tablet.read_range(bounds);
+    let rows = read.range(bounds, true).map(|(_, chains)| chains.into_iter().copied().collect::<Vec<_>>());
+    assert!(rows.eq([vec![1025, 1537], vec![1024, 1536]]));
+    assert!(tablet.try_reserve_one(&[8, 1]).is_ok());
+}
+
+#[test]
 fn late_contention_separates_key_ranges_without_losing_existing_rows() {
     for n in [4_097_u32, 65_537] {
         let mut tablet = Tablet::<u32>::default();
