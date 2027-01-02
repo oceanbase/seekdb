@@ -225,6 +225,40 @@ pub(in crate::builtins::jsonpath) fn first_filtered<'a>(
     Ok(Some(result))
 }
 
+// Only the terminal scalar comparison consumes a sibling without
+// invoking the interpreter. Restart on a mixed input before publishing
+// any rows. The comparison cannot run SQL or change path state.
+pub(in crate::builtins::jsonpath) fn filtered_array(
+    exec: &Execution<'_>,
+    array: Document<'_>,
+    steps: Steps<'_>,
+    data: &[u8],
+    code: &[u8],
+) -> Result<Option<ScalarValue>> {
+    if !exec.lax {
+        return Ok(None);
+    }
+    let mut branch = Branch::new(array, steps, data, code, None, false)?;
+    if !matches!(branch.tail, Tail::Compare { .. }) {
+        return Ok(None);
+    }
+    let mut indices = Vec::new();
+    let mut held = exec.reserve(0)?;
+    while branch.next_terminal(array, code, exec.context)?.is_some() {
+        exec.check()?;
+        if exec.available.get() < size_of::<u32>() {
+            return Ok(None);
+        }
+        held.add(size_of::<u32>())?;
+        indices.push((branch.indices.start - 1) as u32);
+    }
+    if !branch.indices.is_empty() {
+        return Ok(None);
+    }
+    let bytes = array.select_elements(&indices, exec.available.get()).map_err(invalid)?;
+    bytes.map(|b| Ok(ScalarValue::from_json_storage(Oid::JSONB, b)?)).transpose()
+}
+
 enum Child<'a> {
     Matched(Document<'a>),
     Evaluate(Document<'a>),

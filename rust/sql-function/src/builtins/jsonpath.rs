@@ -431,6 +431,30 @@ fn execute(
         tz,
         budget - bytes.len(),
     )?;
+    if matches!(mode, Mode::Array) {
+        use walk::Projection;
+        let projected = match walk::project_root(exec.root, path.expr)? {
+            Some(Projection::Elements(array)) if array.text_len().map_err(invalid)? <= exec.available.get() => {
+                // The wildcard preserves order and duplicates. A root array
+                // can share its immutable owner with the result.
+                if array.encoded_len() == document.len() && matches!(document, Cow::Borrowed(_)) {
+                    Some(doc.clone())
+                } else if array.encoded_len() <= exec.available.get() {
+                    Some(ScalarValue::from_json_storage(Oid::JSONB, array.to_bytes())?)
+                } else {
+                    None
+                }
+            }
+            Some(Projection::Filter(array, steps)) => {
+                sql_json::filtered_array(&exec, array, steps, &document, &bytes)?
+            }
+            _ => None,
+        };
+        if let Some(result) = projected {
+            context.control.check()?;
+            return Ok(result);
+        }
+    }
     if matches!(mode, Mode::First | Mode::Exists) {
         use walk::Projection;
         let exists = matches!(mode, Mode::Exists);

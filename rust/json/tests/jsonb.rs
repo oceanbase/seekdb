@@ -430,3 +430,19 @@ fn sql_scalars_and_parsed_json_share_a_canonical_binary_image() {
     assert!(invalid.push(Some("\0"), Scalar::Null).is_err());
     assert!(invalid.push(None, Scalar::Text("\0")).is_err());
 }
+
+#[test]
+fn selected_elements_preserve_order_duplicates_and_numeric_scale() {
+    let values = [r#"{"é":["\n",true]}"#, "-0.00100", "null", "[]", "false"];
+    let bytes = jsonb::encode(&format!("[{}]", values.join(","))).unwrap();
+    let input = jsonb::Node::root(&bytes).unwrap();
+    for n in [0, 1, 31, 32, 33, 512] {
+        let indices: Vec<_> = [2, 1, 1, 0, 4, 3].into_iter().cycle().take(n).collect();
+        let expected = indices.iter().map(|&i| values[i as usize]).collect::<Vec<_>>().join(",");
+        let expected = jsonb::encode(&format!("[{expected}]")).unwrap();
+        let limit = expected.len().max(jsonb::Node::root(&expected).unwrap().text_len().unwrap());
+        assert_eq!(input.select_elements(&indices, limit).unwrap().unwrap(), expected);
+        assert!(input.select_elements(&indices, limit - 1).unwrap().is_none());
+    }
+    assert!(input.select_elements(&[5], usize::MAX).is_err());
+}

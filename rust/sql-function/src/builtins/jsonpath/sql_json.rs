@@ -421,7 +421,7 @@ pub fn json_response(
 }
 
 mod scan;
-pub(super) use scan::first_filtered;
+pub(super) use scan::{filtered_array, first_filtered};
 
 #[inline]
 pub(super) fn document_root(

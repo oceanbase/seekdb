@@ -357,6 +357,43 @@ impl<'a> Node<'a> {
         out
     }
 
+    /// Gather selected siblings in result order. The input directory already
+    /// delimits each encoded value, including nested objects and decimals.
+    /// Return None if the binary result needs more space than the caller has.
+    pub fn select_elements(self, indices: &[u32], budget: usize) -> Result<Option<Vec<u8>>, Error> {
+        if self.tag != ARRAY {
+            return Err(Error::Syntax);
+        }
+        let count = indices.len();
+        let header = 2 + payload_start(count, count);
+        let mut len = header;
+        let mut text = 2 + count.saturating_sub(1) * 2;
+        for &index in indices {
+            let child = self.child(index as usize)?;
+            len = len.checked_add(child.encoded_len() - 1).ok_or(Error::NumberRange)?;
+            text = text.checked_add(child.text_len()?).ok_or(Error::NumberRange)?;
+            if len.max(text) > budget {
+                return Ok(None);
+            }
+        }
+        if len > budget {
+            return Ok(None);
+        }
+        let mut bytes = Vec::with_capacity(len);
+        bytes.extend_from_slice(&[VERSION, ARRAY]);
+        bytes.extend_from_slice(&size(count)?);
+        bytes.resize(header, 0);
+        if count >= SIZED_CONTAINER {
+            bytes[header - 4..].copy_from_slice(&size(text)?);
+        }
+        for (i, &index) in indices.iter().enumerate() {
+            bytes.extend_from_slice(self.entry(index as usize)?);
+            let end = size(bytes.len() - header)?;
+            bytes[6 + 4 * i..10 + 4 * i].copy_from_slice(&end);
+        }
+        Ok(Some(bytes))
+    }
+
     /// Append one self-delimiting equality key. Container sizes count
     /// children, so the result needs neither offsets nor closing markers.
     /// String spellings are canonical. Numeric scale is display metadata.
