@@ -928,21 +928,51 @@ impl Resolver<'_, '_> {
                 continue;
             }
             nulls_not_distinct |= index.indnullsnotdistinct != 0;
-            let children = self.partition_tree(index.indexrelid)?.into_iter()
-                .filter_map(|(id, _, leaf, _)| leaf.then_some(id)).collect::<std::collections::BTreeSet<_>>();
-            for leaf in table.leaves() {
-                // The leaf reports duplicate primary keys on its base tablet.
-                // The parent index tree carries catalog OIDs for both kinds.
-                if leaf.primary_index_oid().is_some_and(|id| children.contains(&id)) {
-                    targets.push(leaf.leaf()?.base.tablet);
-                    continue;
-                }
-                let child = leaf.indexes().iter().find(|i| children.contains(&i.oid))
-                    .ok_or(Error::InvalidCatalog)?;
-                targets.push(leaf.index_target(child.oid)?.tablet);
-            }
+            self.append_partition_arbiters(table, index.indexrelid, &mut targets)?;
         }
         Ok((targets, nulls_not_distinct))
+    }
+
+    /// ON CONSTRAINT selects one parent index, even if other indexes have the same keys.
+    pub fn partition_constraint_arbiters(
+        self, table: &crate::Relation, name: &[u8],
+    ) -> Result<(Vec<usize>, Vec<storage_row::TabletId>, bool)> {
+        let oid = self.unique_constraint_index(table.oid(), name)?;
+        let index = self.reader.require::<IndexEntry>(oid)?;
+        // Check deferrability after routing so the error identifies the selected leaf.
+        if index.indisunique == 0 || index.indisvalid == 0
+            || index.indpred.is_some() || index.indexprs.is_some() {
+            return Err(Error::UnsupportedConstraint);
+        }
+        // The update predicate uses parent slots. Attached partitions may reorder columns.
+        let columns = table.codec().columns();
+        let keys = index.indkey.split_ascii_whitespace().take(usize::try_from(index.indnkeyatts)?)
+            .map(|key| {
+                let id = self.index_column_id(table.oid(), key)?;
+                columns.iter().position(|c| c.id == id).ok_or(Error::InvalidCatalog)
+            }).collect::<Result<Vec<_>>>()?;
+        let mut targets = Vec::new();
+        self.append_partition_arbiters(table, oid, &mut targets)?;
+        Ok((keys, targets, index.indnullsnotdistinct != 0))
+    }
+
+    fn append_partition_arbiters(
+        self, table: &crate::Relation, oid: Oid, targets: &mut Vec<storage_row::TabletId>,
+    ) -> Result<()> {
+        let children = self.partition_tree(oid)?.into_iter()
+            .filter_map(|(id, _, leaf, _)| leaf.then_some(id)).collect::<std::collections::BTreeSet<_>>();
+        for leaf in table.leaves() {
+            // The leaf reports duplicate primary keys on its base tablet.
+            // The parent index tree carries catalog OIDs for both kinds.
+            if leaf.primary_index_oid().is_some_and(|id| children.contains(&id)) {
+                targets.push(leaf.leaf()?.base.tablet);
+                continue;
+            }
+            let child = leaf.indexes().iter().find(|i| children.contains(&i.oid))
+                .ok_or(Error::InvalidCatalog)?;
+            targets.push(leaf.index_target(child.oid)?.tablet);
+        }
+        Ok(())
     }
 
     /// Base columns of candidate join indexes in planner traversal order.
@@ -1126,6 +1156,12 @@ impl Resolver<'_, '_> {
         })
     }
 
+    fn index_column_id(self, table: Oid, key: &str) -> Result<u64> {
+        let n = key.parse::<u16>().map_err(|_| Error::InvalidCatalog)?;
+        let attr = self.reader.require::<Attribute>((i64::from(table) << 16) | i64::from(n))?;
+        Ok(attr._id.try_into()?)
+    }
+
     /// Normalize both sides of inference without changing the stored index
     /// definition. COALESCE cannot reach its fallback after a proven NOT NULL
     /// column of the same type. Keep the original per-key catalog options.
@@ -1157,11 +1193,8 @@ impl Resolver<'_, '_> {
         } else {
             // Compact unique indexes store only the attribute numbers.
             index.indkey.split_ascii_whitespace().take(usize::try_from(index.indnkeyatts)?)
-                .map(|key| {
-                    let n = key.parse::<u16>().map_err(|_| Error::InvalidCatalog)?;
-                    let attr = self.reader.require::<Attribute>((i64::from(index.indrelid) << 16) | i64::from(n))?;
-                    Ok(IndexPart::Column(attr._id.try_into()?, Default::default()))
-                }).collect::<Result<Vec<_>>>()?
+                .map(|key| Ok(IndexPart::Column(self.index_column_id(index.indrelid, key)?, Default::default())))
+                .collect::<Result<Vec<_>>>()?
         };
         let actual = parts.iter().filter_map(|part| match part {
             IndexPart::Column(id, _) => Some(Key::Column(*id)),
