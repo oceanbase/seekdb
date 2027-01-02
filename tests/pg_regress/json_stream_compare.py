@@ -65,21 +65,27 @@ SELECT i, jsonb_build_object('n', i), '$.n'::jsonpath FROM generate_series(1,{ro
         yield width, name, create, insert
 
 
-def sparse_workload():
-    """Move the same two selected fields past unselected integer columns."""
-    setup = "BEGIN;\n"
+def sparse_workload(*, prior_schema=False):
+    """Separate pending row visibility from the cost of private catalog writes."""
+    ddl = []
+    writes = []
     queries = {}
     tables = []
     rows = 2048
     for width, name, create, insert in sparse_tables(rows):
         tables.append(name)
-        setup += create + "\n" + insert + "\n"
+        ddl.append(create)
+        writes.append(insert)
         for label, expr in (
             ("member", "(doc->>'n')::int"),
             ("stored", "jsonb_path_query_first(doc,path)::int"),
         ):
             queries[f"{width}_{label}"] = (f"SELECT sum({expr}) FROM {name}", rows * (rows + 1) // 2)
-    return setup, queries, "DROP TABLE " + ", ".join(tables) + ";"
+    if prior_schema:
+        statements = [*ddl, "COMMIT;", "BEGIN;", *writes]
+    else:
+        statements = [sql for pair in zip(ddl, writes) for sql in pair]
+    return "\n".join(["BEGIN;", *statements, ""]), queries, "DROP TABLE " + ", ".join(tables) + ";"
 
 
 def sparse_writes(sessions, rounds):
@@ -123,9 +129,11 @@ def compare(sessions, workloads, rounds):
         if group == "sparse_insert":
             results.update(sparse_writes(sessions, rounds))
             continue
-        if group == "sparse_tx":
-            setup, queries, _ = sparse_workload()
+        if group in ("sparse_tx", "sparse_dml"):
+            setup, queries, drop = sparse_workload(prior_schema=group == "sparse_dml")
             setup += "SET LOCAL work_mem = '64kB';"
+            if group == "sparse_dml":
+                cleanup += drop
         elif group in ("committed", "isolated", "entropy", "sparse", "ordering"):
             if group == "ordering":
                 setup, queries, drop = ordering_workload()
@@ -167,8 +175,8 @@ def main():
     parser.add_argument("--sql-cpu", type=int, help="pin only each SQL serving thread to this Linux CPU")
     groups = ("controls", "chained", "projection", "batch")
     parser.add_argument(
-        "--workloads", nargs="+", choices=groups + ("filters", "first", "ranges", "typed", "storage", "committed", "isolated", "entropy", "sparse", "sparse_tx", "sparse_insert", "ordering"),
-        default=groups, help="committed, isolated, entropy, ordering and sparse create and drop persistent fixtures in test databases",
+        "--workloads", nargs="+", choices=groups + ("filters", "first", "ranges", "typed", "storage", "committed", "isolated", "entropy", "sparse", "sparse_tx", "sparse_dml", "sparse_insert", "ordering"),
+        default=groups, help="committed, isolated, entropy, ordering, sparse and sparse_dml create and drop persistent fixtures in test databases",
     )
     args = parser.parse_args()
     labels, pids, _ = zip(*args.server)
