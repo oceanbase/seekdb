@@ -96,7 +96,7 @@ impl<I: RowScan> RowCursor<'_, I> {
     /// other slots NULL even when the visitor takes ownership of values.
     pub fn visit_batch<E: From<Error>>(
         &mut self, limit: usize, mut check: impl FnMut() -> Result<(), E>,
-        mut visit: impl FnMut(&mut [ScalarValue]),
+        mut visit: impl FnMut(&mut [ScalarValue]) -> Result<(), E>,
     ) -> Result<usize, E> {
         let mut values = vec![ScalarValue::NULL; self.codec.layout().len()];
         for index in 0..limit {
@@ -105,7 +105,7 @@ impl<I: RowScan> RowCursor<'_, I> {
                 self.codec.decode_into(key, row, self.columns, &mut values)
             }).map_err(Error::Engine)?;
             let Some(_) = next.transpose()? else { return Ok(index) };
-            visit(&mut values);
+            visit(&mut values)?;
         }
         Ok(limit)
     }

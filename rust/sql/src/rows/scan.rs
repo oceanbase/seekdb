@@ -848,7 +848,7 @@ impl Cursor for QueryCursor<'_> {
 
     fn visit_batch(
         &mut self, layout: &RowLayout, limit: usize,
-        check: impl FnMut() -> error::Result<()>, visit: impl FnMut(&mut [ScalarValue]),
+        check: impl FnMut() -> error::Result<()>, visit: impl FnMut(&mut [ScalarValue]) -> error::Result<()>,
     ) -> error::Result<usize> {
         // Only a direct leaf has the parent layout without remapping.
         // Policies, system columns and partition metrics need ordinary pulls.
@@ -985,7 +985,7 @@ impl ScanReader for Access<'_> {
         }
     }
 
-    fn join_scan_slots(&self, table: &BindingId, mut slots: Vec<usize>) -> error::Result<Option<Vec<usize>>> {
+    fn join_scan_slots(&self, table: &BindingId, mut slots: Vec<usize>) -> error::Result<Option<(usize, Vec<usize>)>> {
         if !matches!(table.source, ScanSource::Stored(_)) {
             return Ok(None);
         }
@@ -996,7 +996,7 @@ impl ScanReader for Access<'_> {
         slots.push(width + 1);
         slots.sort_unstable();
         slots.dedup();
-        Ok(Some(slots))
+        Ok(Some((width + 2, slots)))
     }
 
     fn prepare_selected(

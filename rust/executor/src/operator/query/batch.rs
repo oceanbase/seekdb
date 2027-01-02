@@ -49,7 +49,7 @@ pub(super) fn count<E: From<Error>>(
     })
 }
 
-type FlatPull<'a, E> = dyn FnMut(&mut Row) -> Result<Option<NonZeroUsize>, E> + 'a;
+pub(super) type FlatPull<'a, E> = dyn FnMut(&mut Row) -> Result<Option<NonZeroUsize>, E> + 'a;
 
 /// Pull selected columns into a dense batch before evaluating expressions.
 /// Preserve the ordinary scan's order of read errors and projection diagnostics.
@@ -98,6 +98,7 @@ pub(super) fn projected_scan<R: super::StatementReader>(
                     for &slot in slots {
                         columns.push(std::mem::replace(&mut row[slot], ScalarValue::NULL));
                     }
+                    Ok(())
                 },
             )?;
             Ok(NonZeroUsize::new(count))

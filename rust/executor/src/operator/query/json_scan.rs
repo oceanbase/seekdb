@@ -123,11 +123,120 @@ impl<'a, T, I> Source<'a, T, I> {
         expressions: &[physical_plan::AggregateExpr],
         run: &mut super::Run<'_, R::Error>,
     ) -> Result<(), R::Error> {
+        if let Some((root, table, path)) = self.direct_root::<R>(&ctx, project)? {
+            let storage = ctx
+                .reader
+                .prepare_selected(table, &[root.document_slot()])?;
+            let mut key = Vec::new();
+            let bounds = ctx.inputs.primary_bounds(path, &mut key)?;
+            return self.visit_roots(&ctx, &root, &storage, bounds, &mut |pull| {
+                batch::aggregate(&ctx, node, layout, expressions, pull, run)
+            });
+        }
         self.open(Context { ..ctx }, Some(project), &mut |stream| {
             batch::aggregate(
-                &ctx, node, layout, expressions,
-                &mut |slots| stream(super::INPUT_BATCH, Output::Slots(slots)), run,
+                &ctx,
+                node,
+                layout,
+                expressions,
+                &mut |slots| stream(super::INPUT_BATCH, Output::Slots(slots)),
+                run,
             )
+        })
+    }
+
+    // A root path emits at most one row per document. If only right
+    // slots are forwarded, no system columns or left tuples need to survive
+    // the pull. Instrumented plans retain separate scan and join timers.
+    fn direct_root<R: StatementReader<Table = T, Index = I>>(
+        &self,
+        ctx: &Context<'_, R>,
+        project: &Projection,
+    ) -> Result<Option<(physical_expr::RootProjection, &'a T, &'a super::PrimaryScan)>, R::Error>
+    {
+        if ctx.eval.outer.is_some()
+            || ctx.inputs.scan_slots.is_some()
+            || ctx.control.metrics.is_some()
+        {
+            return Ok(None);
+        }
+        let Operator::Scan {
+            table,
+            access: super::ScanAccess::Table(path @ super::PrimaryScan::Serial(_)),
+        } = self.outer
+        else {
+            return Ok(None);
+        };
+        let Some(root) = self.functions[0].expression.root_projection() else {
+            return Ok(None);
+        };
+        let Some((width, _)) = ctx
+            .reader
+            .join_scan_slots(table, vec![root.document_slot()])?
+        else {
+            return Ok(None);
+        };
+        Ok(forwards_right(project, width, self.layout.len()).then_some((root, table, path)))
+    }
+
+    fn visit_roots<R: StatementReader<Table = T, Index = I>>(
+        &self,
+        ctx: &Context<'_, R>,
+        root: &physical_expr::RootProjection,
+        storage: &R::Storage,
+        bounds: Option<super::ScanBounds<'_>>,
+        consume: &mut impl FnMut(&mut batch::FlatPull<'_, R::Error>) -> Result<(), R::Error>,
+    ) -> Result<(), R::Error> {
+        use super::Cursor;
+        let functions = LateralFunctions::new(self.layout, self.functions, false, ctx.memory);
+        let params = ctx.inputs.parameters;
+        let mut scan = None;
+        consume(&mut |out| {
+            let Some(bounds) = bounds else {
+                return Ok(None);
+            };
+            let cursor = match &mut scan {
+                Some(cursor) => cursor,
+                None => scan.insert(ctx.reader.scan(storage, bounds)?),
+            };
+            loop {
+                let mut count = 0;
+                let rows = cursor.visit_batch(
+                    R::layout(storage),
+                    super::INPUT_BATCH.get(),
+                    || ctx.control.check().map_err(Into::into),
+                    |left| {
+                        if left
+                            .get(root.document_slot())
+                            .ok_or(Error::MissingInput)?
+                            .is_null()
+                        {
+                            return Ok(());
+                        }
+                        let start = out.len();
+                        if root.project(left, ctx.eval.functions.control.memory_budget_bytes(), out)
+                        {
+                            functions.validate(&out[start..])?;
+                            count += 1;
+                        } else {
+                            let mut probe = functions.open(left, params, ctx.eval)?;
+                            count += functions.read_batch(
+                                &mut probe,
+                                left,
+                                params,
+                                ctx.eval,
+                                NonZeroUsize::MIN,
+                                Some(out),
+                            )?;
+                        }
+                        Ok(())
+                    },
+                )?;
+                // A batch of SQL NULL documents is not end of input.
+                if rows == 0 || count != 0 {
+                    return Ok(NonZeroUsize::new(count));
+                }
+            }
         })
     }
 
@@ -166,13 +275,21 @@ impl<'a, T, I> Source<'a, T, I> {
             }
             outer = input;
         }
-        let Operator::Scan { table, access: physical_plan::ScanAccess::Table(_) } = outer else {
+        let Operator::Scan {
+            table,
+            access: physical_plan::ScanAccess::Table(_),
+        } = outer
+        else {
             return Ok(None);
         };
         for function in self.functions {
-            function.expression.visit_lateral_inputs(&mut |slot| slots.push(slot.0));
+            function
+                .expression
+                .visit_lateral_inputs(&mut |slot| slots.push(slot.0));
         }
-        reader.join_scan_slots(table, slots)
+        Ok(reader
+            .join_scan_slots(table, slots)?
+            .map(|(_, slots)| slots))
     }
 
     fn open<R: StatementReader<Table = T, Index = I>>(
@@ -197,7 +314,10 @@ impl<'a, T, I> Source<'a, T, I> {
         } else {
             None
         };
-        let inputs = super::Inputs { scan_slots: selected.as_deref().or(inputs.scan_slots), ..inputs };
+        let inputs = super::Inputs {
+            scan_slots: selected.as_deref().or(inputs.scan_slots),
+            ..inputs
+        };
         instantiate(
             self.outer,
             inputs,
@@ -207,8 +327,11 @@ impl<'a, T, I> Source<'a, T, I> {
             memory,
             &mut |outer| {
                 let functions = LateralFunctions::new(self.layout, self.functions, false, memory);
-                let root = eval.outer.is_none()
-                    .then(|| self.functions[0].expression.root_projection()).flatten();
+                let root = eval
+                    .outer
+                    .is_none()
+                    .then(|| self.functions[0].expression.root_projection())
+                    .flatten();
                 let mut charge = memory.reserve();
                 let mut current: Option<ActiveProbe> = None;
                 let mut stats = crate::operator::ProbeStats::default();
@@ -226,7 +349,12 @@ impl<'a, T, I> Source<'a, T, I> {
                     };
                     let mut next = || loop {
                         control.check()?;
-                        if let Some(ActiveProbe { left, probe: Some(probe), forward }) = &mut current {
+                        if let Some(ActiveProbe {
+                            left,
+                            probe: Some(probe),
+                            forward,
+                        }) = &mut current
+                        {
                             let destination = match &mut output {
                                 Output::Count => None,
                                 Output::Slots(out) if *forward => Some(&mut **out),
@@ -266,18 +394,30 @@ impl<'a, T, I> Source<'a, T, I> {
                                 _ => &mut slots,
                             };
                             let start = out.len();
-                            if root.project(&left, eval.functions.control.memory_budget_bytes(), out) {
+                            if root.project(
+                                &left,
+                                eval.functions.control.memory_budget_bytes(),
+                                out,
+                            ) {
                                 functions.validate(&out[start..])?;
                                 if !project_rows {
                                     out.truncate(start);
                                 }
                                 stats.rows += 1;
-                                current = Some(ActiveProbe { left, probe: None, forward });
+                                current = Some(ActiveProbe {
+                                    left,
+                                    probe: None,
+                                    forward,
+                                });
                                 return Ok(Some(NonZeroUsize::MIN));
                             }
                         }
                         let probe = functions.open(&left, params, eval)?;
-                        current = Some(ActiveProbe { left, probe: Some(probe), forward });
+                        current = Some(ActiveProbe {
+                            left,
+                            probe: Some(probe),
+                            forward,
+                        });
                     };
                     let size = match &mut sample {
                         Some(sample) => sample.pull(next, |n| n.get()),

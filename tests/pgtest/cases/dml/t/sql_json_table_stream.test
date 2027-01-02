@@ -168,3 +168,12 @@ SELECT sum(n) AS total FROM jt_root r, LATERAL JSON_TABLE(r.doc,'$' COLUMNS(n in
 SELECT count(*) AS rows_seen FROM jt_root r, LATERAL JSON_TABLE(r.doc,'$' COLUMNS(n int)) jt;
 SELECT sum(n+m) AS doubled FROM jt_root r, LATERAL JSON_TABLE(r.doc,'$' COLUMNS(n int, m int PATH '$.n')) jt;
 DROP TABLE jt_root;
+-- A full batch of SQL NULLs has no matches. Later documents must still
+-- reach the aggregate, including a conversion in its second column.
+CREATE TEMP TABLE root_batch(id int, doc jsonb);
+INSERT INTO root_batch SELECT i,NULL::jsonb FROM generate_series(1,256) s(i);
+INSERT INTO root_batch VALUES (257,'{"n":42,"m":8}'),(258,'{"n":50,"m":"3"}'),
+ (259,'{"n":1,"m":9}'),(260,'[{"n":3,"m":4}]');
+SELECT sum(n) AS sn,sum(m) AS sm FROM root_batch r,
+ LATERAL JSON_TABLE(r.doc,'$' COLUMNS(n int, m int)) t;
+DROP TABLE root_batch;

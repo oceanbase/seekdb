@@ -589,7 +589,7 @@ pub trait Cursor {
     /// the row, but must not retain a reference across cursor advances.
     fn visit_batch(
         &mut self, layout: &RowLayout, limit: usize,
-        check: impl FnMut() -> Result<(), Self::Error>, visit: impl FnMut(&mut [ScalarValue]),
+        check: impl FnMut() -> Result<(), Self::Error>, visit: impl FnMut(&mut [ScalarValue]) -> Result<(), Self::Error>,
     ) -> Result<usize, Self::Error>
     where Self::Error: From<physical_expr::Error> {
         self.visit_rows(layout, limit, check, visit)
@@ -597,13 +597,13 @@ pub trait Cursor {
 
     fn visit_rows(
         &mut self, layout: &RowLayout, limit: usize,
-        mut check: impl FnMut() -> Result<(), Self::Error>, mut visit: impl FnMut(&mut [ScalarValue]),
+        mut check: impl FnMut() -> Result<(), Self::Error>, mut visit: impl FnMut(&mut [ScalarValue]) -> Result<(), Self::Error>,
     ) -> Result<usize, Self::Error>
     where Self::Error: From<physical_expr::Error> {
         for index in 0..limit {
             check()?;
             let Some(row) = self.advance()? else { return Ok(index) };
-            visit(&mut row.into_row_values(layout).map_err(physical_expr::Error::from)?);
+            visit(&mut row.into_row_values(layout).map_err(physical_expr::Error::from)?)?;
         }
         Ok(limit)
     }
@@ -646,9 +646,9 @@ pub trait ScanReader: ReadTypes {
     }
     /// Live inputs must be read anew when the inner side is rescanned.
     fn cacheable(&self, _table: &Self::Table) -> bool { true }
-    /// Map joined tuple positions to a sparse left scan without moving
+    /// Return the full left width and sparse scan slots without moving
     /// the first right column. Readers with variable layouts can opt out.
-    fn join_scan_slots(&self, _table: &Self::Table, _slots: Vec<usize>) -> Result<Option<Vec<usize>>, Self::Error> {
+    fn join_scan_slots(&self, _table: &Self::Table, _slots: Vec<usize>) -> Result<Option<(usize, Vec<usize>)>, Self::Error> {
         Ok(None)
     }
     fn prepare_selected(&self, table: &Self::Table, _slots: &[usize]) -> Result<Self::Storage, Self::Error> {

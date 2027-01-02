@@ -183,10 +183,22 @@ pub struct RootProjection {
 }
 
 impl RootProjection {
+    pub fn document_slot(&self) -> usize {
+        self.slot
+    }
+
     /// A miss leaves the destination unchanged. All paths here are pure
     /// lookups, so a miss can use the normal cursor including ON ERROR.
-    pub fn project(&self, left: &[ScalarValue], budget: usize, output: &mut Vec<ScalarValue>) -> bool {
-        let Some(row) = left.get(self.slot).and_then(|doc| self.path.root_row(doc, budget)) else {
+    pub fn project(
+        &self,
+        left: &[ScalarValue],
+        budget: usize,
+        output: &mut Vec<ScalarValue>,
+    ) -> bool {
+        let Some(row) = left
+            .get(self.slot)
+            .and_then(|doc| self.path.root_row(doc, budget))
+        else {
             return false;
         };
         let start = output.len();
@@ -207,7 +219,9 @@ impl PhysicalExpr {
         if opt.op != Operation::Table || requires_completion(self) {
             return None;
         }
-        let [doc, path, vars, columns @ ..] = args else { return None };
+        let [doc, path, vars, columns @ ..] = args else {
+            return None;
+        };
         // Longer projections use the cursor's periodic interrupt checks.
         if columns.len() > 64 || columns.len() != self.result_type().record_fields()?.len() {
             return None;
@@ -216,19 +230,32 @@ impl PhysicalExpr {
             PhysicalExprKind::Input(slot) | PhysicalExprKind::OuterInput(slot) => slot.0,
             _ => return None,
         };
-        let PhysicalExprKind::Constant(vars) = vars.kind() else { return None };
-        let PhysicalExprKind::Constant(path) = path.kind() else { return None };
+        let PhysicalExprKind::Constant(vars) = vars.kind() else {
+            return None;
+        };
+        let PhysicalExprKind::Constant(path) = path.kind() else {
+            return None;
+        };
         let vars = JsonVariables::packed(vars.clone());
         let path = JsonTablePath::prepare(path, &vars, opt, self.result_type())?;
-        let columns = columns.iter().map(|expr| {
-            let (opt, args) = operation(expr).ok()?;
-            if !matches!(opt.op, Operation::Value | Operation::Exists) {
-                return None;
-            }
-            let PhysicalExprKind::Constant(path) = args.first()?.kind() else { return None };
-            JsonTablePath::prepare(path, &vars, opt, expr.result_type())
-        }).collect::<Option<_>>()?;
-        Some(RootProjection { slot, path, columns })
+        let columns = columns
+            .iter()
+            .map(|expr| {
+                let (opt, args) = operation(expr).ok()?;
+                if !matches!(opt.op, Operation::Value | Operation::Exists) {
+                    return None;
+                }
+                let PhysicalExprKind::Constant(path) = args.first()?.kind() else {
+                    return None;
+                };
+                JsonTablePath::prepare(path, &vars, opt, expr.result_type())
+            })
+            .collect::<Option<_>>()?;
+        Some(RootProjection {
+            slot,
+            path,
+            columns,
+        })
     }
 
     pub(super) fn stream_json_table(
