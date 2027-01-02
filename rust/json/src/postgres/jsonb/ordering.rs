@@ -148,10 +148,47 @@ impl<'a> Node<'a> {
     }
 }
 
+// JSONB and JSONPath store normalized decimals. Computed operands can
+// still contain exponents or negative zero, which need the input parser.
+fn normalized_decimal(raw: &str) -> bool {
+    let digits = raw.strip_prefix('-').unwrap_or(raw);
+    let (whole, fraction) = match digits.split_once('.') {
+        Some((_, "")) => return false,
+        Some(parts) => parts,
+        None => (digits, ""),
+    };
+    !whole.is_empty()
+        && whole.len() <= 131_072
+        && fraction.len() <= 16_383
+        && (whole.len() == 1 || !whole.starts_with('0'))
+        && whole.as_bytes().iter().all(u8::is_ascii_digit)
+        && fraction.as_bytes().iter().all(u8::is_ascii_digit)
+        && !(raw.starts_with("-0") && fraction.bytes().all(|b| b == b'0'))
+}
+
 /// Text-only consumers, including array elements, use the same ordering.
 pub fn compare(left: &str, right: &str) -> Result<Ordering, Error> {
     if left == right {
         return Ok(Ordering::Equal);
+    }
+    match (left.as_bytes().first(), right.as_bytes().first()) {
+        (Some(b'-' | b'0'..=b'9'), Some(b'-' | b'0'..=b'9'))
+            if normalized_decimal(left) && normalized_decimal(right) =>
+        {
+            return Ok(number(left, right));
+        }
+        (Some(b'"'), Some(b'"')) => {
+            if let (Ok(a), Ok(b)) = (
+                crate::postgres::unquote(left),
+                crate::postgres::unquote(right),
+            ) {
+                return Ok(a.cmp(&b));
+            }
+        }
+        _ if matches!((left, right), ("true", "false") | ("false", "true")) => {
+            return Ok(left.cmp(right));
+        }
+        _ => {}
     }
     let left = encode(left)?;
     let right = encode(right)?;

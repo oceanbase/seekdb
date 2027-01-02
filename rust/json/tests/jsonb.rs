@@ -446,3 +446,60 @@ fn selected_elements_preserve_order_duplicates_and_numeric_scale() {
     }
     assert!(input.select_elements(&[5], usize::MAX).is_err());
 }
+
+#[test]
+fn scalar_predicates_match_binary_ordering_and_range_errors() {
+    let big = "9".repeat(1000);
+    let values = [
+        "null",
+        "false",
+        "true",
+        "0",
+        "-0.0",
+        "-0.001",
+        "-0.0100",
+        "0.00000",
+        "1",
+        "1.000",
+        "10",
+        "-10",
+        "1e1",
+        "100e-2",
+        "2.11",
+        "2.11000",
+        "2.101",
+        &big,
+        r#""a""#,
+        r#""\u0061""#,
+        r#""\n""#,
+        r#""雪""#,
+        "[]",
+        "{}",
+    ];
+    for a in values {
+        let left = jsonb::encode(a).unwrap();
+        for b in values {
+            let right = jsonb::encode(b).unwrap();
+            let expected = jsonb::Node::root(&left)
+                .unwrap()
+                .compare(jsonb::Node::root(&right).unwrap())
+                .unwrap()
+                .cmp(&0);
+            assert_eq!(jsonb::compare(a, b).unwrap(), expected, "{a} vs {b}");
+        }
+    }
+    for bad in [
+        "-.",
+        "00",
+        "1.",
+        "1e",
+        "--1",
+        &"9".repeat(131_073),
+        &format!("0.{}", "1".repeat(16_384)),
+    ] {
+        assert_eq!(
+            std::mem::discriminant(&jsonb::compare(bad, "1").unwrap_err()),
+            std::mem::discriminant(&jsonb::encode(bad).unwrap_err())
+        );
+    }
+}
