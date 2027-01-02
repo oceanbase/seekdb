@@ -3339,6 +3339,7 @@ fn retained_redo_does_not_force_a_new_flush_for_every_write() {
     let dir = tempdir().unwrap();
     let db = open(dir.path(), true);
     let id = create(&db);
+    let busy = create(&db);
     let interval = Duration::from_secs(120);
     db.set_resident_pressure(NonZeroUsize::MAX);
     // A private tablet retains its redo across checkpoints. Grow the
@@ -3362,9 +3363,38 @@ fn retained_redo_does_not_force_a_new_flush_for_every_write() {
         put(&db, id, &payload);
     }
     let final_version = put(&db, id, b"final");
-    db.maintain_with_interval(0, interval).unwrap();
+    // New WAL growth must still trigger a pass while a different tablet flushes.
+    test_support::maintain_during_flush(&db, busy, interval);
     assert!(test_support::flush_coverage(&db, id).unwrap() >= final_version);
     db.abort(&pending).unwrap();
     drop(db);
     assert_eq!(latest(&open(dir.path(), false), id).unwrap(), b"final");
+}
+
+#[test]
+fn pressure_coalesces_outstanding_flushes_but_does_not_block_timed_passes() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let busy = create(&db);
+    let id = create(&db);
+    let interval = Duration::from_secs(600);
+    let initial = put(&db, id, b"initial");
+    db.maintain_with_interval(0, interval).unwrap();
+    assert_eq!(test_support::flush_coverage(&db, id), Some(initial));
+
+    db.set_resident_pressure(NonZeroUsize::new(4096).unwrap());
+    put(&db, busy, b"work");
+    let first = put(&db, id, &[1; 8192]);
+    test_support::maintain_during_flush(&db, busy, interval);
+    assert_eq!(test_support::flush_coverage(&db, id), Some(initial));
+    db.maintain_with_interval(0, interval).unwrap();
+    assert_eq!(test_support::flush_coverage(&db, id), Some(first));
+
+    put(&db, busy, b"more");
+    let second = put(&db, id, &[2; 8192]);
+    test_support::maintain_during_flush(&db, busy, Duration::ZERO);
+    assert_eq!(test_support::flush_coverage(&db, id), Some(second));
+    drop(db);
+    let db = open(dir.path(), false);
+    assert_eq!(latest(&db, id).unwrap(), vec![2; 8192]);
 }

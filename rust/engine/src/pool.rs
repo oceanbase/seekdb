@@ -130,6 +130,10 @@ impl Pool {
         )
     }
 
+    pub fn active_flushes(&self) -> bool {
+        self.slots.iter().any(|s| matches!(s.activity, Activity::Flush(_)))
+    }
+
     pub fn flushing(&self, tablet: TabletId) -> bool {
         self.slots.iter().any(|s| matches!(&s.activity, Activity::Flush(ids) if ids.contains(&tablet)))
     }

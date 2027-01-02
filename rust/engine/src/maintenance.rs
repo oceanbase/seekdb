@@ -318,8 +318,11 @@ impl Maintenance {
         // A pinned checkpoint can keep old WAL around across many worker
         // wakeups. Only new, unrecycled bytes should trigger another pass.
         let start = pass.started.map_or(bounds.retained_lsn, |(_, lsn)| lsn.max(bounds.retained_lsn));
+        // Outstanding writeback already services the current high watermark.
+        // Its completion wakes the worker to check pressure again. New WAL
+        // growth, timed passes and continuations can still make progress.
         let pressured = bounds.durable_end_lsn.saturating_sub(start) >= instance.wal_pressure_step()
-            || engine.resident_pressure().is_high();
+            || (engine.resident_pressure().is_high() && !pool.as_ref().is_some_and(|p| p.active_flushes()));
         if pass.after.is_none() && !pressured && pass.started.is_some_and(|(at, _)| at.elapsed() < interval) {
             return Ok(false);
         }
