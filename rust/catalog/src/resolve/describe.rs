@@ -915,6 +915,72 @@ impl Resolver<'_, '_> {
             .collect()
     }
 
+    fn conflict_index_parts(self, index: &IndexEntry) -> Result<Vec<crate::IndexPart>> {
+        use crate::IndexPart;
+        if index.is_tuple() {
+            return Ok(self.reader.index_parts(index)?.parts);
+        }
+        // Compact unique indexes store only the attribute numbers.
+        index.indkey.split_ascii_whitespace().take(usize::try_from(index.indnkeyatts)?)
+            .map(|key| {
+                let n = key.parse::<u16>().map_err(|_| Error::InvalidCatalog)?;
+                let attr = self.reader.require::<Attribute>((i64::from(index.indrelid) << 16) | i64::from(n))?;
+                Ok(IndexPart::Column(attr._id.try_into()?, Default::default()))
+            }).collect()
+    }
+
+    /// An explicit constraint selects one parent index, even if another
+    /// unique index covers the same columns. Key slots belong to the parent.
+    pub fn partition_constraint_arbiter(
+        self, table: &crate::Relation, name: &[u8],
+    ) -> Result<PartitionArbiter> {
+        let oid = self.unique_constraint_index(table.oid(), name)?;
+        let index = self.reader.require::<IndexEntry>(oid)?;
+        if index.indrelid != table.oid() {
+            return Err(Error::InvalidCatalog);
+        }
+        if index.indisunique == 0 || index.indisvalid == 0 || index.indpred.is_some() {
+            return Err(Error::UnsupportedConstraint);
+        }
+        if index.indimmediate == 0 {
+            return Ok(PartitionArbiter::Deferred);
+        }
+        let mut slots = Vec::new();
+        for part in self.conflict_index_parts(&index)? {
+            match part {
+                crate::IndexPart::Column(id, _) => slots.push(
+                    table.codec().columns().iter().position(|c| c.id == id).ok_or(Error::InvalidCatalog)?
+                ),
+                crate::IndexPart::Included(_) => continue,
+                crate::IndexPart::Expression(_, _) => return Err(Error::InvalidCatalog),
+            }
+        }
+        let mut targets = Vec::new();
+        self.append_partition_arbiters(table, oid, &mut targets)?;
+        Ok(PartitionArbiter::Immediate {
+            slots, targets, nulls_not_distinct: index.indnullsnotdistinct != 0,
+        })
+    }
+
+    fn append_partition_arbiters(
+        self, table: &crate::Relation, oid: Oid, targets: &mut Vec<storage_row::TabletId>,
+    ) -> Result<()> {
+        let children = self.partition_tree(oid)?.into_iter()
+            .filter_map(|(id, _, leaf, _)| leaf.then_some(id)).collect::<std::collections::BTreeSet<_>>();
+        for leaf in table.leaves() {
+            // The leaf reports duplicate primary keys on its base tablet.
+            // The parent index tree carries catalog OIDs for both kinds.
+            if leaf.primary_index_oid().is_some_and(|id| children.contains(&id)) {
+                targets.push(leaf.leaf()?.base.tablet);
+                continue;
+            }
+            let child = leaf.indexes().iter().find(|i| children.contains(&i.oid))
+                .ok_or(Error::InvalidCatalog)?;
+            targets.push(leaf.index_target(child.oid)?.tablet);
+        }
+        Ok(())
+    }
+
     /// Infer uniqueness on the named relation, then map only attached
     /// descendants of the matching indexes to storage-level arbiters.
     pub fn partition_arbiters(
@@ -928,19 +994,7 @@ impl Resolver<'_, '_> {
                 continue;
             }
             nulls_not_distinct |= index.indnullsnotdistinct != 0;
-            let children = self.partition_tree(index.indexrelid)?.into_iter()
-                .filter_map(|(id, _, leaf, _)| leaf.then_some(id)).collect::<std::collections::BTreeSet<_>>();
-            for leaf in table.leaves() {
-                // The leaf reports duplicate primary keys on its base tablet.
-                // The parent index tree carries catalog OIDs for both kinds.
-                if leaf.primary_index_oid().is_some_and(|id| children.contains(&id)) {
-                    targets.push(leaf.leaf()?.base.tablet);
-                    continue;
-                }
-                let child = leaf.indexes().iter().find(|i| children.contains(&i.oid))
-                    .ok_or(Error::InvalidCatalog)?;
-                targets.push(leaf.index_target(child.oid)?.tablet);
-            }
+            self.append_partition_arbiters(table, index.indexrelid, &mut targets)?;
         }
         Ok((targets, nulls_not_distinct))
     }
@@ -1152,17 +1206,7 @@ impl Resolver<'_, '_> {
             Key::Expression(expr)
         }
         let index = self.reader.require::<IndexEntry>(oid)?;
-        let parts = if index.is_tuple() {
-            self.reader.index_parts(&index)?.parts
-        } else {
-            // Compact unique indexes store only the attribute numbers.
-            index.indkey.split_ascii_whitespace().take(usize::try_from(index.indnkeyatts)?)
-                .map(|key| {
-                    let n = key.parse::<u16>().map_err(|_| Error::InvalidCatalog)?;
-                    let attr = self.reader.require::<Attribute>((i64::from(index.indrelid) << 16) | i64::from(n))?;
-                    Ok(IndexPart::Column(attr._id.try_into()?, Default::default()))
-                }).collect::<Result<Vec<_>>>()?
-        };
+        let parts = self.conflict_index_parts(&index)?;
         let actual = parts.iter().filter_map(|part| match part {
             IndexPart::Column(id, _) => Some(Key::Column(*id)),
             IndexPart::Expression(expr, _) => Some(normalize(table, &expr.value)),

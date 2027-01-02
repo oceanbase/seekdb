@@ -6,7 +6,36 @@ shared_primary
 2
 tableoid	v	code	tenant
 pk_us	1	a	1
+pk_eu	8	a	11
+pk_eu	3	b	11
+tableoid	v	code	tenant
+pk_us	1	a	1
 pk_eu	25	a	11
 pk_eu	3	b	11
 v	code	tenant
 25	a	11
+tenant	code	qty
+1	same	2
+tenant	code	qty
+11	other	5
+11	same	3
+tenant	code	qty
+1	same	2
+tenant	code	qty
+11	other	5
+11	same	11
+count
+1
+count
+2
+tenant	code	qty
+1	same	2
+11	other	5
+11	same	11
+k	v
+1	7
+tenant	qty
+1	7
+2	11
+qty
+7

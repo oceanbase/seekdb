@@ -17,6 +17,11 @@ INSERT INTO pk_link VALUES (1,'a'),(11,'b');
 --error 23503
 INSERT INTO pk_link VALUES (1,'b');
 DROP TABLE pk_link;
+BEGIN;
+INSERT INTO pk_route VALUES (8,'a',11) ON CONFLICT ON CONSTRAINT pk_route_pkey
+    DO UPDATE SET v=excluded.v;
+SELECT tableoid::regclass,v,code,tenant FROM pk_route ORDER BY tenant,code;
+ROLLBACK;
 ALTER TABLE pk_route DROP CONSTRAINT pk_route_pkey;
 INSERT INTO pk_route VALUES (9,'a',11);
 --error 23505
@@ -30,3 +35,53 @@ SELECT tableoid::regclass,v,code,tenant FROM pk_route ORDER BY tenant,code;
 SET enable_seqscan=off;
 SELECT v,code,tenant FROM pk_eu WHERE v=25;
 DROP TABLE pk_route;
+
+RESET enable_seqscan;
+CREATE TABLE sync_orders (tenant int NOT NULL, code text NOT NULL, qty int,
+    CONSTRAINT sync_by_code UNIQUE (tenant, code)) PARTITION BY RANGE(tenant);
+CREATE TABLE sync_west PARTITION OF sync_orders FOR VALUES FROM (0) TO (10);
+CREATE TABLE sync_east(qty int, code text NOT NULL, tenant int NOT NULL);
+ALTER TABLE sync_orders ATTACH PARTITION sync_east FOR VALUES FROM (10) TO (20);
+INSERT INTO sync_orders VALUES (1,'same',2),(11,'same',3),(11,'other',5)
+    ON CONFLICT ON CONSTRAINT sync_by_code DO UPDATE SET qty=excluded.qty;
+SELECT tenant, code, qty FROM sync_west ORDER BY tenant,code;
+SELECT tenant, code, qty FROM sync_east ORDER BY tenant,code;
+INSERT INTO sync_orders VALUES (11,'same',8)
+    ON CONFLICT ON CONSTRAINT sync_by_code DO UPDATE SET qty=sync_orders.qty+excluded.qty;
+SELECT tenant, code, qty FROM sync_west ORDER BY tenant,code;
+SELECT tenant, code, qty FROM sync_east ORDER BY tenant,code;
+SELECT count(*) FROM sync_west;
+SELECT count(*) FROM sync_east;
+--error 42704
+INSERT INTO sync_orders VALUES (11,'same',0)
+    ON CONFLICT ON CONSTRAINT sync_missing DO UPDATE SET qty=excluded.qty;
+-- A leaf-only unique index cannot arbitrate the named parent constraint.
+CREATE UNIQUE INDEX sync_local_qty ON sync_east(qty);
+--error 23505
+INSERT INTO sync_orders VALUES (11,'new',11)
+    ON CONFLICT ON CONSTRAINT sync_by_code DO UPDATE SET qty=excluded.qty;
+SELECT tenant, code, qty FROM sync_orders ORDER BY tenant,code;
+CREATE TABLE sync_plain(k int CONSTRAINT sync_plain_key UNIQUE,v int);
+INSERT INTO sync_plain VALUES(1,5);
+INSERT INTO sync_plain VALUES(1,7) ON CONFLICT ON CONSTRAINT sync_plain_key DO UPDATE SET v=excluded.v;
+SELECT k,v FROM sync_plain;
+DROP TABLE sync_plain;
+DROP TABLE sync_orders;
+
+CREATE TABLE sync_nullable (tenant int, code int, qty int,
+    CONSTRAINT sync_null_key UNIQUE NULLS NOT DISTINCT (tenant,code) INCLUDE(qty)) PARTITION BY RANGE(tenant);
+CREATE TABLE sync_rest PARTITION OF sync_nullable DEFAULT;
+INSERT INTO sync_nullable VALUES (1,NULL,7),(2,NULL,9);
+INSERT INTO sync_nullable VALUES (2,NULL,11)
+    ON CONFLICT ON CONSTRAINT sync_null_key DO UPDATE SET qty=excluded.qty;
+SELECT tenant,qty FROM sync_nullable ORDER BY tenant;
+DROP TABLE sync_nullable;
+CREATE TABLE sync_deferred (tenant int, code int, qty int,
+    CONSTRAINT sync_later UNIQUE (tenant,code) DEFERRABLE) PARTITION BY RANGE(tenant);
+CREATE TABLE sync_last PARTITION OF sync_deferred DEFAULT;
+INSERT INTO sync_deferred VALUES (1,10,7);
+--error 55000
+INSERT INTO sync_deferred VALUES (1,10,11)
+    ON CONFLICT ON CONSTRAINT sync_later DO UPDATE SET qty=excluded.qty;
+SELECT qty FROM sync_deferred;
+DROP TABLE sync_deferred;
