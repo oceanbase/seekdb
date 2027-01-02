@@ -31,6 +31,23 @@ from json_gin_compare import PostgresSession, Session
 from json_stream_bench import default_items, storage_workload, workload
 
 
+def construction_workload():
+    """Build from stored typed values. Consume a selected result from every row."""
+    n = 2048
+    setup = f"""BEGIN;
+CREATE TABLE json_inputs(i int, k text, v text, b boolean);
+INSERT INTO json_inputs SELECT i, 'n', 'abc', i%2 = 0 FROM generate_series(1,{n}) s(i);
+"""
+    total = n * (n + 1) // 2
+    queries = {
+        "integer": ("SELECT sum(i) FROM json_inputs", total),
+        "object": ("SELECT sum((jsonb_build_object(k,i)->>'n')::int) FROM json_inputs", total),
+        "duplicate": ("SELECT sum((jsonb_build_object('n',-i,'v',v,k,i,'b',b)->>'n')::int) FROM json_inputs", total),
+        "array": ("SELECT sum((jsonb_build_array(v,b,NULL,i)->>3)::int) FROM json_inputs", total),
+    }
+    return setup, queries, "DROP TABLE json_inputs;"
+
+
 def ordering_workload():
     """Compare stored documents after a common prefix, including equal decimals."""
     rows = 1024
@@ -134,8 +151,10 @@ def compare(sessions, workloads, rounds):
             setup += "SET LOCAL work_mem = '64kB';"
             if group == "sparse_dml":
                 cleanup += drop
-        elif group in ("committed", "isolated", "entropy", "sparse", "ordering"):
-            if group == "ordering":
+        elif group in ("committed", "isolated", "entropy", "sparse", "ordering", "construction"):
+            if group == "construction":
+                setup, queries, drop = construction_workload()
+            elif group == "ordering":
                 setup, queries, drop = ordering_workload()
             elif group == "sparse":
                 setup, queries, drop = sparse_workload()
@@ -175,8 +194,8 @@ def main():
     parser.add_argument("--sql-cpu", type=int, help="pin only each SQL serving thread to this Linux CPU")
     groups = ("controls", "chained", "projection", "batch")
     parser.add_argument(
-        "--workloads", nargs="+", choices=groups + ("filters", "first", "ranges", "typed", "storage", "committed", "isolated", "entropy", "sparse", "sparse_tx", "sparse_dml", "sparse_insert", "ordering"),
-        default=groups, help="committed, isolated, entropy, ordering, sparse and sparse_dml create and drop persistent fixtures in test databases",
+        "--workloads", nargs="+", choices=groups + ("filters", "first", "ranges", "typed", "storage", "committed", "isolated", "entropy", "sparse", "sparse_tx", "sparse_dml", "sparse_insert", "ordering", "construction"),
+        default=groups, help="committed, isolated, entropy, ordering, construction, sparse and sparse_dml create and drop persistent fixtures in test databases",
     )
     args = parser.parse_args()
     labels, pids, _ = zip(*args.server)
