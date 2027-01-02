@@ -434,6 +434,9 @@ pub(crate) enum ScanValues {
     ShareResident,
 }
 
+/// A visible overlay change pins its immutable key until the page is drained.
+pub type SharedChange = (Arc<[u8]>, PointChange);
+
 fn project_change<'a>(
     row: &'a Version,
     older: impl Iterator<Item = &'a Version>,
@@ -1905,10 +1908,10 @@ impl Rows {
         coverage: Option<crate::TabletPublication>,
         projection: &[u32],
         values: ScanValues,
-    ) -> Result<Vec<(Vec<u8>, PointChange)>> {
+    ) -> Result<Vec<SharedChange>> {
         self.scan_versions(tablet, view, range, coverage, |key, row, older, version| {
             let change = project_change(row, older, version, view, coverage, projection, values)?;
-            Ok(Some((key.to_vec(), change)))
+            Ok(Some((Arc::clone(key), change)))
         })
     }
 

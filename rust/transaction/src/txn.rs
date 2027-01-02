@@ -68,7 +68,7 @@ use crate::{
     log::{self, Event},
     mvcc::{
         Dml, FrozenTabletRow, Mutation, OwnedScanRow, PointChange,
-        ReservationPlan, Rows, ScanChange, ScanPage, ScanPageRow, ScanRange, ScanValues, TabletId,
+        ReservationPlan, Rows, ScanChange, ScanPage, ScanPageRow, ScanRange, ScanValues, SharedChange, TabletId,
         TabletIndex, TabletRowsExport, VisibleVersion,
     },
     StorageEffect,
@@ -954,7 +954,7 @@ impl PhysicalReadLease {
     }
 
     pub fn check_physical_scan_range(&self, range: ScanRange<'_>) -> Result<()> {
-        let changes = self.project_point_changes(ScanRange { limit: 1, ..range }, false)?;
+        let changes = self.scan_values(ScanRange { limit: 1, ..range }, ScanValues::Presence)?;
         if changes.is_empty() { Ok(()) } else { Err(Error::PhysicalMergeRequired) }
     }
 
@@ -1073,28 +1073,24 @@ impl PhysicalReadLease {
     /// Page through overlay keys without copying their values. The flag distinguishes
     /// a present row from a tombstone that hides the key in physical storage.
     pub fn scan_key_changes(&self, range: ScanRange<'_>) -> Result<Vec<(Vec<u8>, bool)>> {
-        Ok(self.project_point_changes(range, false)?.into_iter()
-            .map(|(key, change)| (key, change.value.is_some())).collect())
+        Ok(self.scan_values(range, ScanValues::Presence)?.into_iter()
+            .map(|(key, change)| (key.to_vec(), change.value.is_some())).collect())
     }
 
     /// Return ordered overlay mutations, retaining physical predecessor bounds.
     pub fn scan_point_changes(&self, range: ScanRange<'_>) -> Result<Vec<(Vec<u8>, PointChange)>> {
-        self.project_point_changes(range, true)
+        Ok(self.scan_values(range, ScanValues::Projected)?.into_iter()
+            .map(|(key, change)| (key.to_vec(), change)).collect())
     }
 
-    /// Presence-only scans preserve version and delta metadata but omit value bytes.
-    pub fn project_point_changes(&self, range: ScanRange<'_>, include_values: bool) -> Result<Vec<(Vec<u8>, PointChange)>> {
-        self.scan_values(range, if include_values { ScanValues::Projected } else { ScanValues::Presence })
+    /// Share keys with the pinned overlay page. Resident values are complete
+    /// immutable images. The consumer applies the projection to those images.
+    /// Deltas and patched versions still materialize only selected columns.
+    pub fn scan_row_views(&self, range: ScanRange<'_>, include_values: bool) -> Result<Vec<SharedChange>> {
+        self.scan_values(range, if include_values { ScanValues::ShareResident } else { ScanValues::Presence })
     }
 
-    /// Resident values in this page are complete immutable images. The
-    /// consumer must apply the pinned projection to those images. Deltas
-    /// and patched versions still materialize only the selected columns.
-    pub fn scan_row_views(&self, range: ScanRange<'_>) -> Result<Vec<(Vec<u8>, PointChange)>> {
-        self.scan_values(range, ScanValues::ShareResident)
-    }
-
-    fn scan_values(&self, range: ScanRange<'_>, values: ScanValues) -> Result<Vec<(Vec<u8>, PointChange)>> {
+    fn scan_values(&self, range: ScanRange<'_>, values: ScanValues) -> Result<Vec<SharedChange>> {
         // The lease pins the coverage checked at registration. Still validate
         // the snapshot and bounds on pull, including after a transaction ends.
         if self.snapshot.view_for(self.tablet).covered_by(self.coverage) {

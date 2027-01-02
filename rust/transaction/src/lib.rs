@@ -36,7 +36,7 @@ pub use checkpoint::{
 pub use log::{EffectKind, ExternalEffectId, StorageEffect};
 pub use mvcc::{
     Dml, FrozenRowVersion, FrozenTabletData, FrozenTabletRow, Mutation, PhysicalRowVersion, ChangeValue, PointChange, RowData,
-    RowSource, ScanChange, ScanRange, TabletId, VisibleVersion,
+    RowSource, ScanChange, ScanRange, SharedChange, TabletId, VisibleVersion,
 };
 pub use recovery::{Recovery, ReplayEffectCommit};
 pub use txn::{

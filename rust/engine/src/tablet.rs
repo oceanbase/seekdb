@@ -699,11 +699,11 @@ pub struct TabletScan {
     overlay_done: bool,
     done: bool,
     overlay: OverlayPage,
-    resume: Option<Vec<u8>>,
+    resume: Option<Arc<[u8]>>,
     returned: usize,
 }
 
-type OverlayPage = std::iter::Peekable<std::vec::IntoIter<(Vec<u8>, PointChange)>>;
+type OverlayPage = std::iter::Peekable<std::vec::IntoIter<transaction::SharedChange>>;
 
 enum ScanDisk {
     Unopened,
@@ -722,7 +722,7 @@ struct VersionCursor {
 enum ScanCandidate<'a> {
     Batch(storage::sstable::RowBatch<'a>),
     Resolved(PhysicalRow),
-    Memory(Vec<u8>, PointChange),
+    Memory(Arc<[u8]>, PointChange),
 }
 
 impl ScanCandidate<'_> {
@@ -755,7 +755,7 @@ impl ScanCandidate<'_> {
         match self {
             Self::Batch(mut batch) => Ok(visible_entry(batch.next().unwrap().map_err(Error::sstable)?)),
             Self::Resolved(row) => Ok(visible_entry(row)),
-            Self::Memory(key, change) => Ok(read.materialize_change(&key, change)?.map(|row| (key, row))),
+            Self::Memory(key, change) => Ok(read.materialize_change(&key, change)?.map(|row| (key.to_vec(), row))),
         }
     }
 }
@@ -910,13 +910,9 @@ impl TabletScan {
             }
         }
         let overlay = &self.read.pin.overlay;
-        let page = if self.include_values {
-            overlay.scan_row_views(range)
-        } else {
-            overlay.project_point_changes(range, false)
-        }.map_err(Error::transaction)?;
+        let page = overlay.scan_row_views(range, self.include_values).map_err(Error::transaction)?;
         self.overlay_done = page.len() < PAGE_ROWS;
-        self.resume = page.last().map(|(key, _)| key.clone());
+        self.resume = page.last().map(|(key, _)| Arc::clone(key));
         self.overlay = page.into_iter().peekable();
         Ok(())
     }
@@ -950,7 +946,7 @@ impl TabletScan {
 
     fn next_key(&mut self) -> Option<Result<Vec<u8>, Error>> {
         self.pull(|candidate, read| match candidate {
-            ScanCandidate::Memory(key, change) => Ok(read.resolve_presence(&key, &change)?.then_some(key)),
+            ScanCandidate::Memory(key, change) => Ok(read.resolve_presence(&key, &change)?.then(|| key.to_vec())),
             disk => Ok(disk.into_row(read)?.map(|(key, _)| key)),
         }).transpose()
     }
