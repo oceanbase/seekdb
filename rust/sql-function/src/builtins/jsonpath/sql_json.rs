@@ -195,6 +195,37 @@ impl<'a> JsonPathInput<'a> {
 
     // Mode::Rows also charges its output slot. Both modes validate vars.
     fn projected_scalar(self, ctx: FunctionContext<'_>, overhead: usize) -> Result<Option<&'a str>> {
+        let Some((Projection::Single(node), remaining)) = self.projected(ctx)? else {
+            return Ok(None);
+        };
+        let raw = node.scalar().map_err(invalid)?;
+        if raw.is_some_and(|s| s.len() + overhead > remaining) {
+            return Err(fail(SqlState::OUT_OF_MEMORY, "query memory limit exceeded"));
+        }
+        Ok(raw)
+    }
+
+    /// A downstream lookup may borrow the result of query_first. Charge
+    /// the same logical result as first_node even when no copy is made.
+    pub fn first_document(self, ctx: FunctionContext<'_>) -> Result<Option<JsonTableRow<'a>>> {
+        let Some((projection, remaining)) = self.projected(ctx)? else {
+            return Ok(None);
+        };
+        let node = match projection {
+            Projection::Single(node) => node,
+            Projection::Elements(array) if array.count() != 0 => array.child(0).map_err(invalid)?,
+            _ => return Ok(None),
+        };
+        if !matches!(node.kind(), "array" | "object") {
+            return Ok(None);
+        }
+        if node.encoded_len().max(node.text_len().map_err(invalid)?) > remaining {
+            return Err(fail(SqlState::OUT_OF_MEMORY, "query memory limit exceeded"));
+        }
+        Ok(Some(JsonTableRow { doc: self.doc, node }))
+    }
+
+    fn projected(self, ctx: FunctionContext<'_>) -> Result<Option<(Projection<'a, 'a>, usize)>> {
         let Some(code) = self.path.packed_json(Oid::JSONPATH) else {
             return Ok(None);
         };
@@ -208,14 +239,7 @@ impl<'a> JsonPathInput<'a> {
         let Some(root) = self.projection_root()? else {
             return Ok(None);
         };
-        let Some(Projection::Single(node)) = walk::project_root(root, path.expr)? else {
-            return Ok(None);
-        };
-        let raw = node.scalar().map_err(invalid)?;
-        if raw.is_some_and(|s| s.len() + overhead > remaining) {
-            return Err(fail(SqlState::OUT_OF_MEMORY, "query memory limit exceeded"));
-        }
-        Ok(raw)
+        Ok(walk::project_root(root, path.expr)?.map(|projection| (projection, remaining)))
     }
 }
 
@@ -503,7 +527,11 @@ pub struct JsonTableRow<'a> {
     node: Document<'a>,
 }
 
-impl JsonTableRow<'_> {
+impl<'d> JsonTableRow<'d> {
+    pub fn document(self) -> Document<'d> {
+        self.node
+    }
+
     pub fn retain(self) -> Result<JsonTableItem> {
         JsonTableItem::borrowed(self.doc, self.node).ok_or(Error::InvalidProgram)
     }

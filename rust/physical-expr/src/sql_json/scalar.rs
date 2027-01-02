@@ -17,20 +17,96 @@
 use super::{Error, EvalContext, JsonVariables, Oid, PhysicalExpr, PhysicalExprKind, ScalarValue};
 use sql_function::JsonTablePath;
 use sql_types::postgres::builtins::procedure::{
-    INT2_FROM_JSONB, INT4_FROM_JSONB, INT8_FROM_JSONB, JSONB_OBJECT_FIELD, JSONB_OBJECT_FIELD_TEXT,
-    JSONB_PATH_QUERY_FIRST, JSONB_PATH_QUERY_FIRST_TZ,
+    INT2_FROM_JSONB, INT4_FROM_JSONB, INT8_FROM_JSONB, JSONB_ARRAY_ELEMENT,
+    JSONB_ARRAY_ELEMENT_TEXT, JSONB_OBJECT_FIELD, JSONB_OBJECT_FIELD_TEXT, JSONB_PATH_QUERY_FIRST,
+    JSONB_PATH_QUERY_FIRST_TZ,
 };
 
 pub struct JsonInteger {
     document: usize,
+    source: Option<(Source, JsonVariables)>,
     lookup: Lookup,
     target: Oid,
 }
 
 enum Lookup {
-    Field(Box<[u8]>),
+    Fields(Box<[Step]>),
     Constant(JsonTablePath),
     First { slot: usize, vars: JsonVariables },
+}
+
+enum Source {
+    Path(ScalarValue),
+    Slot(usize),
+}
+
+enum Step {
+    Field(Box<[u8]>),
+    Index(i64),
+}
+
+impl Step {
+    fn read(input: &PhysicalExpr) -> Option<(&PhysicalExpr, Self)> {
+        let PhysicalExprKind::Call {
+            function,
+            arguments,
+            ..
+        } = input.kind()
+        else {
+            return None;
+        };
+        let [doc, key] = arguments.as_ref() else {
+            return None;
+        };
+        let PhysicalExprKind::Constant(key) = key.kind() else {
+            return None;
+        };
+        let step = match function.oid() {
+            JSONB_OBJECT_FIELD_TEXT | JSONB_OBJECT_FIELD => {
+                Self::Field(key.as_bytes().ok()??.into())
+            }
+            JSONB_ARRAY_ELEMENT_TEXT | JSONB_ARRAY_ELEMENT => Self::Index(key.as_i64().ok()??),
+            _ => return None,
+        };
+        Some((doc, step))
+    }
+}
+
+fn first_call(input: &PhysicalExpr) -> Option<(&PhysicalExpr, &PhysicalExpr, JsonVariables)> {
+    let PhysicalExprKind::Call {
+        function,
+        arguments,
+        ..
+    } = input.kind()
+    else {
+        return None;
+    };
+    if !matches!(
+        function.oid(),
+        JSONB_PATH_QUERY_FIRST | JSONB_PATH_QUERY_FIRST_TZ
+    ) {
+        return None;
+    }
+    let [doc, path, rest @ ..] = arguments.as_ref() else {
+        return None;
+    };
+    let vars = match rest {
+        [] => JsonVariables::default(),
+        [vars, silent] => {
+            let PhysicalExprKind::Constant(vars) = vars.kind() else {
+                return None;
+            };
+            let PhysicalExprKind::Constant(silent) = silent.kind() else {
+                return None;
+            };
+            if vars.is_null() || silent.is_null() {
+                return None;
+            }
+            JsonVariables::packed(vars.clone())
+        }
+        _ => return None,
+    };
+    Some((doc, path, vars))
 }
 
 impl PhysicalExpr {
@@ -57,54 +133,43 @@ impl PhysicalExpr {
             }
             _ => return None,
         };
-        let PhysicalExprKind::Call {
-            function,
-            arguments,
-            ..
-        } = input.kind()
-        else {
-            return None;
-        };
-        let (doc, args) = arguments.split_first()?;
-        let document = doc.input_slot()?.0;
-        let lookup = match (function.oid(), args) {
-            (JSONB_OBJECT_FIELD_TEXT | JSONB_OBJECT_FIELD, [key]) => {
-                let PhysicalExprKind::Constant(key) = key.kind() else {
-                    return None;
-                };
-                Lookup::Field(key.as_bytes().ok()??.into())
+        let (base, lookup) = if let Some((mut base, step)) = Step::read(input) {
+            let mut steps = vec![step];
+            while let Some((parent, step)) = Step::read(base) {
+                steps.push(step);
+                base = parent;
             }
-            (JSONB_PATH_QUERY_FIRST | JSONB_PATH_QUERY_FIRST_TZ, [path, rest @ ..]) => {
-                let vars = match rest {
-                    [] => JsonVariables::default(),
-                    [vars, silent] => {
-                        let PhysicalExprKind::Constant(vars) = vars.kind() else {
-                            return None;
-                        };
-                        let PhysicalExprKind::Constant(silent) = silent.kind() else {
-                            return None;
-                        };
-                        if vars.is_null() || silent.is_null() {
-                            return None;
-                        }
-                        JsonVariables::packed(vars.clone())
-                    }
-                    _ => return None,
-                };
-                match path.kind() {
-                    PhysicalExprKind::Constant(value) => {
-                        Lookup::Constant(JsonTablePath::first_integer(value, &vars, target)?)
-                    }
-                    _ => Lookup::First {
-                        slot: path.input_slot()?.0,
-                        vars,
-                    },
+            steps.reverse();
+            (base, Lookup::Fields(steps.into_boxed_slice()))
+        } else {
+            let (doc, path, vars) = first_call(input)?;
+            let lookup = match path.kind() {
+                PhysicalExprKind::Constant(value) => {
+                    Lookup::Constant(JsonTablePath::first_integer(value, &vars, target)?)
                 }
+                _ => Lookup::First {
+                    slot: path.input_slot()?.0,
+                    vars,
+                },
+            };
+            (doc, lookup)
+        };
+        // A query_first result can feed the outer lookup without allocating
+        // a new SQL value. Only exact, successful selections may do this.
+        let (document, source) = match base.input_slot() {
+            Some(slot) => (slot.0, None),
+            None => {
+                let (root, path, vars) = first_call(base)?;
+                let source = match path.kind() {
+                    PhysicalExprKind::Constant(value) => Source::Path(value.clone()),
+                    _ => Source::Slot(path.input_slot()?.0),
+                };
+                (root.input_slot()?.0, Some((source, vars)))
             }
-            _ => return None,
         };
         Some(JsonInteger {
             document,
+            source,
             lookup,
             target,
         })
@@ -120,22 +185,56 @@ impl JsonInteger {
         let Some(doc) = get(self.document) else {
             return Ok(None);
         };
+        let item = if let Some((source, vars)) = &self.source {
+            let path = match source {
+                Source::Path(path) => path,
+                Source::Slot(slot) => {
+                    let Some(path) = get(*slot) else {
+                        return Ok(None);
+                    };
+                    path
+                }
+            };
+            let Some(row) = vars.input(doc, path).first_document(ctx.functions)? else {
+                return Ok(None);
+            };
+            Some(row)
+        } else {
+            None
+        };
         let raw = match &self.lookup {
-            Lookup::Field(key) => {
-                let Some(data) = doc.packed_json(Oid::JSONB) else {
-                    return Ok(None);
+            Lookup::Fields(steps) => {
+                let mut node = match item {
+                    Some(row) => row.document(),
+                    None => {
+                        let Some(data) = doc.packed_json(Oid::JSONB) else {
+                            return Ok(None);
+                        };
+                        let Ok(root) = json::postgres::jsonb::Node::root(data) else {
+                            return Ok(None);
+                        };
+                        root
+                    }
                 };
-                let Ok(root) = json::postgres::jsonb::Node::root(data) else {
-                    return Ok(None);
-                };
-                let Ok(Some(node)) = root.member(key) else {
-                    return Ok(None);
-                };
+                for step in steps {
+                    let next = match step {
+                        Step::Field(key) => node.member(key),
+                        Step::Index(index) => node.get(json::postgres::Subscript::Element(*index)),
+                    };
+                    let Ok(Some(child)) = next else {
+                        return Ok(None);
+                    };
+                    node = child;
+                }
                 node.scalar().ok().flatten()
             }
             Lookup::Constant(path) => {
                 ctx.functions.control.check()?;
-                return Ok(path.root_column(doc, ctx.functions.control.memory_budget_bytes()));
+                let budget = ctx.functions.control.memory_budget_bytes();
+                return Ok(match item {
+                    Some(row) => path.column(row, budget),
+                    None => path.root_column(doc, budget),
+                });
             }
             Lookup::First { slot, vars } => {
                 let Some(path) = get(*slot) else {
@@ -144,7 +243,11 @@ impl JsonInteger {
                 if doc.is_null() || path.is_null() {
                     return Ok(Some(ScalarValue::NULL));
                 }
-                vars.input(doc, path).first_scalar(ctx.functions)?
+                match item {
+                    Some(ref row) => row.input(vars, path)?,
+                    None => vars.input(doc, path),
+                }
+                .first_scalar(ctx.functions)?
             }
         };
         let Some(raw) = raw else { return Ok(None) };

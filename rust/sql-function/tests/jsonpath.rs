@@ -496,3 +496,27 @@ fn counting_matches_preserves_cursor_position_and_cancellation() {
         assert!(rows.next_value(ctx).unwrap().is_none());
     });
 }
+
+#[test]
+fn borrowed_first_document_obeys_the_result_budget_and_cancellation() {
+    with_standalone_context(|ctx| {
+        let limit = Limited(Cell::new(false));
+        let ctx = FunctionContext { control: &limit, ..ctx };
+        let vars = sql_function::JsonVariables::default();
+        let [doc, path, ..] = query_arguments("$.items");
+        assert!(matches!(
+            vars.input(&doc, &path).first_document(ctx),
+            Err(FunctionError::Function(d)) if d.state == sql_error::SqlState::OUT_OF_MEMORY
+        ));
+
+        let [doc, path, ..] = arguments(r#"[{"n":5},{"n":7}]"#, "$[*]");
+        let input = vars.input(&doc, &path);
+        let row = input.first_document(ctx).unwrap().unwrap();
+        assert_eq!(row.document().text().unwrap(), r#"{"n": 5}"#);
+        limit.0.set(true);
+        assert!(matches!(
+            input.first_document(ctx),
+            Err(FunctionError::Interrupted(ExecutionInterruption::Cancelled))
+        ));
+    });
+}
