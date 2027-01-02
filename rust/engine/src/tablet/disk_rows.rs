@@ -402,13 +402,30 @@ impl super::TabletStore {
         &self,
         tablet: transaction::TabletId,
     ) -> Result<storage::sstable::RowWriter<'_>, Error> {
+        self.writer_with_limit(tablet, 4096)
+    }
+
+    /// Pending rows keep their complete image across uncommitted schema
+    /// changes. Group wide images so a scan can amortize decompression.
+    pub(super) fn pending_writer(
+        &self,
+        tablet: transaction::TabletId,
+    ) -> Result<storage::sstable::RowWriter<'_>, Error> {
+        self.writer_with_limit(tablet, 32 * 1024)
+    }
+
+    fn writer_with_limit(
+        &self,
+        tablet: transaction::TabletId,
+        limit: usize,
+    ) -> Result<storage::sstable::RowWriter<'_>, Error> {
         let writer = storage::sstable::Writer::new_spanning(
             self.tables.data_file()?,
             tablet,
             storage::io::GrowthPolicy { max_bytes: i64::MAX as u64, next_bytes: self.layout.growth_bytes },
             storage::io::SpaceBudget::default(),
         ).map_err(Error::sstable)?;
-        Ok(storage::sstable::RowWriter::new(writer, 4096).map_err(Error::sstable)?.with_policy(self.layout.policy))
+        Ok(storage::sstable::RowWriter::new(writer, limit).map_err(Error::sstable)?.with_policy(self.layout.policy))
     }
 }
 

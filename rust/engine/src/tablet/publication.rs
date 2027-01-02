@@ -439,7 +439,7 @@ impl TabletStore {
                 // A writer can see its own uncommitted ALTER TABLE. Preserve
                 // its complete row image until that layout is committed.
                 if columnar && pending.is_none() {
-                    pending = Some(self.row_writer(tablet)?);
+                    pending = Some(self.pending_writer(tablet)?);
                 }
                 pending.as_mut().unwrap_or(&mut writer)
                     .append_version(&row.key, row.version, &data).map_err(Error::sstable)?;

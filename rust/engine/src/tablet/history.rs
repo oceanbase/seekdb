@@ -340,7 +340,7 @@ impl TabletStore {
         ).map_err(|err| err.0)?;
         let mut replacement = writer.finish().map_err(Error::sstable)?.map(PinnedTable::new).into_iter().collect::<Vec<_>>();
         if outcomes.values().any(|&outcome| outcome == Outcome::Active) {
-            let mut pending_writer = self.row_writer(tablet)?;
+            let mut pending_writer = self.pending_writer(tablet)?;
             let mut streams: Vec<_> = selected.tables.iter().filter(|table| table.has_pending()).map(|table|
                 table.pending_rows().filter_map(|row| match row {
                     Ok(row) => match row.version {
