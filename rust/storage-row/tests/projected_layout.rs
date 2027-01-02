@@ -234,3 +234,40 @@ fn corrupt_directory_never_supplies_a_projected_value() {
         storage_row::MAX_ROW_BYTES
     );
 }
+
+#[test]
+fn sparse_projection_fills_gaps_from_older_images_without_overwriting_nulls() {
+    use storage_row::{Fields, ProjectedRow};
+    let mut older = Encoder::with_capacity(4096);
+    let mut newer = Encoder::with_capacity(4096);
+    for id in 1u32..=320 {
+        older.push(id, Some(b"old")).unwrap();
+        if id % 2 == 0 {
+            newer.push(id, (id != 258).then_some(b"new")).unwrap();
+        }
+    }
+    let older = older.finish_image(0).unwrap();
+    let newer = newer.finish_image(1).unwrap();
+    let mut row = ProjectedRow::new(&[1, 2, 3, 129, 130, 257, 258, 319, 320, Layout::GENERATION]);
+    row.fill_row(&newer).unwrap();
+    assert!(!row.is_complete());
+    row.fill_row(&older).unwrap();
+    assert!(row.is_complete());
+    let result = row.encode().unwrap();
+    let mut fields = Fields::new(&result).unwrap();
+    for (id, expected) in [
+        (1, Some(&b"old"[..])),
+        (2, Some(b"new")),
+        (3, Some(b"old")),
+        (129, Some(b"old")),
+        (130, Some(b"new")),
+        (257, Some(b"old")),
+        (258, None),
+        (319, Some(b"old")),
+        (320, Some(b"new")),
+        (Layout::GENERATION, Some(&1u32.to_le_bytes())),
+    ] {
+        assert_eq!(fields.next_value(), Some(Some((id, expected))));
+    }
+    assert_eq!(fields.next_value(), Some(None));
+}
