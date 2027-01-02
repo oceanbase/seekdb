@@ -48,7 +48,7 @@ struct HistorySchedule {
 
 #[derive(Default)]
 struct FlushSchedule {
-    started: Option<Instant>,
+    started: Option<(Instant, u64)>,
     retry: Option<Instant>,
     after: Option<transaction::TabletId>,
     end: Option<transaction::TabletId>,
@@ -309,23 +309,25 @@ impl Maintenance {
         };
         let engine = instance.transaction_engine();
         let bounds = instance.stream.recovery_bounds().map_err(Error::wal)?;
-        let backlog = bounds.durable_end_lsn - bounds.retained_lsn;
-        let pressured = backlog >= instance.wal_pressure_step()
-            || engine.resident_pressure().is_high();
         let pass = &mut self.flush;
         if let Some(retry) = pass.retry {
             if retry.elapsed() < interval.min(FLUSH_TIMEOUT) { return Ok(false); }
             pass.retry = None;
             pass.started = None;
         }
-        if pass.after.is_none() && !pressured && pass.started.is_some_and(|at| at.elapsed() < interval) {
+        // A pinned checkpoint can keep old WAL around across many worker
+        // wakeups. Only new, unrecycled bytes should trigger another pass.
+        let start = pass.started.map_or(bounds.retained_lsn, |(_, lsn)| lsn.max(bounds.retained_lsn));
+        let pressured = bounds.durable_end_lsn.saturating_sub(start) >= instance.wal_pressure_step()
+            || engine.resident_pressure().is_high();
+        if pass.after.is_none() && !pressured && pass.started.is_some_and(|(at, _)| at.elapsed() < interval) {
             return Ok(false);
         }
         let limit = if pressured { 256 } else { 64 };
         let (mut ids, end) = engine.flush_candidates(pass.after, pass.end, limit + 1)
             .map_err(Error::transaction)?;
         if pass.after.is_none() && !ids.is_empty() {
-            pass.started = Some(Instant::now());
+            pass.started = Some((Instant::now(), bounds.durable_end_lsn));
         }
         if ids.len() > limit {
             ids.truncate(limit);

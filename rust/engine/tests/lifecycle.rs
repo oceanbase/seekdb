@@ -3333,3 +3333,38 @@ fn block_sample_ranges_cover_a_flushed_interval_once_in_key_order() {
     }
     assert_eq!(next, keys[240]);
 }
+
+#[test]
+fn retained_redo_does_not_force_a_new_flush_for_every_write() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    let interval = Duration::from_secs(120);
+    db.set_resident_pressure(NonZeroUsize::MAX);
+    // A private tablet retains its redo across checkpoints. Grow the
+    // durable log past the writeback threshold with committed changes.
+    let pending = begin(&db);
+    let private = db.stage_create_tablet(&pending).unwrap().id();
+    db.write(&pending, private, Mutation::put(b"k", &vec![7; 256 * 1024])).unwrap();
+    let payload = vec![3; 5 << 20];
+    for _ in 0..7 {
+        put(&db, id, &payload);
+    }
+    db.maintain_with_interval(0, interval).unwrap();
+    let covered = test_support::flush_coverage(&db, id).unwrap();
+    let next = put(&db, id, b"small");
+    db.maintain_with_interval(0, interval).unwrap();
+    assert_eq!(test_support::flush_coverage(&db, id), Some(covered));
+    assert_eq!(latest(&db, id).unwrap(), b"small");
+    db.maintain_with_interval(0, Duration::ZERO).unwrap();
+    assert!(test_support::flush_coverage(&db, id).unwrap() >= next);
+    for _ in 0..7 {
+        put(&db, id, &payload);
+    }
+    let final_version = put(&db, id, b"final");
+    db.maintain_with_interval(0, interval).unwrap();
+    assert!(test_support::flush_coverage(&db, id).unwrap() >= final_version);
+    db.abort(&pending).unwrap();
+    drop(db);
+    assert_eq!(latest(&open(dir.path(), false), id).unwrap(), b"final");
+}
