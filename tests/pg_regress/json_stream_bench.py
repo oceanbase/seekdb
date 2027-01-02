@@ -16,8 +16,10 @@
 """Time first-row and full scans of the same stored JSONB array with psql."""
 
 import argparse
+import base64
 import json
 import os
+import random
 import re
 import statistics
 import subprocess
@@ -33,7 +35,16 @@ def default_items(workload):
     return 100000
 
 
-def storage_workload(items, *, large_only=False):
+def storage_workload(items, *, large_only=False, entropy=False):
+    def padding(label, length):
+        if not entropy or not length:
+            return f"repeat('{label}', {length})"
+        # A seeded 1 MiB base64 string exceeds the overflow frame budget.
+        # Generate it once in the client, outside the timed queries.
+        size = 3 * length // 4
+        raw = random.Random(190012 + ord(label)).getrandbits(8 * size).to_bytes(size, "little")
+        return f"'{base64.b64encode(raw).decode('ascii')}'::text"
+
     # Keep a fourth column outside every projection. Compare a large
     # selected field with the same padding in an unselected field.
     setup = "BEGIN;\n"
@@ -51,8 +62,8 @@ def storage_workload(items, *, large_only=False):
         tables.append(name)
         setup += f"""CREATE TABLE {name}(id int, doc jsonb, path jsonpath, spare jsonb);
 INSERT INTO {name}
-SELECT i, jsonb_build_object('n', i, 'pad', repeat('x', {size})),
-       '$.n'::jsonpath, to_jsonb(repeat('y', {spare})) FROM generate_series(1,{rows}) s(i);
+SELECT i, jsonb_build_object('n', i, 'pad', {padding('x', size)}),
+       '$.n'::jsonpath, to_jsonb({padding('y', spare)}) FROM generate_series(1,{rows}) s(i);
 """
         total = rows * (rows + 1) // 2
         for key, expr in (

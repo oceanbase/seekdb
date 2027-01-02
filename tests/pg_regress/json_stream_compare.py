@@ -35,8 +35,10 @@ def compare(sessions, workloads, rounds):
     results = {}
     for group in workloads:
         cleanup = "ROLLBACK;"
-        if group in ("committed", "isolated"):
-            setup, queries, drop = storage_workload(default_items("storage"), large_only=group == "isolated")
+        if group in ("committed", "isolated", "entropy"):
+            setup, queries, drop = storage_workload(
+                default_items("storage"), large_only=group == "isolated", entropy=group == "entropy",
+            )
             setup += "COMMIT; BEGIN; SET LOCAL work_mem = '64kB';"
             cleanup += drop
         else:
@@ -69,8 +71,8 @@ def main():
     parser.add_argument("--sql-cpu", type=int, help="pin only each SQL serving thread to this Linux CPU")
     groups = ("controls", "chained", "projection", "batch")
     parser.add_argument(
-        "--workloads", nargs="+", choices=groups + ("filters", "ranges", "typed", "storage", "committed", "isolated"),
-        default=groups, help="committed and isolated create and drop persistent fixtures in test databases",
+        "--workloads", nargs="+", choices=groups + ("filters", "ranges", "typed", "storage", "committed", "isolated", "entropy"),
+        default=groups, help="committed, isolated and entropy create and drop persistent fixtures in test databases",
     )
     args = parser.parse_args()
     labels, pids, _ = zip(*args.server)
