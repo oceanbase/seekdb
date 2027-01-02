@@ -497,6 +497,19 @@ fn counting_matches_preserves_cursor_position_and_cancellation() {
     });
 }
 
+fn first_document<'a>(
+    vars: &sql_function::JsonVariables,
+    doc: &'a ScalarValue,
+    path: &ScalarValue,
+    ctx: FunctionContext<'_>,
+) -> Result<sql_function::FirstDocument<'a>, FunctionError> {
+    vars.first_packed_document(
+        doc.packed_json(Oid::JSONB).unwrap(),
+        path.packed_json(Oid::JSONPATH).unwrap(),
+        ctx,
+    )
+}
+
 #[test]
 fn borrowed_first_document_obeys_the_result_budget_and_cancellation() {
     with_standalone_context(|ctx| {
@@ -505,19 +518,18 @@ fn borrowed_first_document_obeys_the_result_budget_and_cancellation() {
         let vars = sql_function::JsonVariables::default();
         let [doc, path, ..] = query_arguments("$.items");
         assert!(matches!(
-            vars.input(&doc, &path).first_document(ctx),
+            first_document(&vars, &doc, &path, ctx),
             Err(FunctionError::Function(d)) if d.state == sql_error::SqlState::OUT_OF_MEMORY
         ));
 
         let [doc, path, ..] = arguments(r#"[{"n":5},{"n":7}]"#, "$[*]");
-        let input = vars.input(&doc, &path);
-        let sql_function::FirstDocument::Row(row) = input.first_document(ctx).unwrap() else {
+        let sql_function::FirstDocument::Row(row) = first_document(&vars, &doc, &path, ctx).unwrap() else {
             panic!("expected the first array element");
         };
-        assert_eq!(row.field().member(b"n").unwrap().scalar(), Some("5"));
+        assert_eq!(row.member(b"n").unwrap().scalar(), Some("5"));
         limit.0.set(true);
         assert!(matches!(
-            input.first_document(ctx),
+            first_document(&vars, &doc, &path, ctx),
             Err(FunctionError::Interrupted(ExecutionInterruption::Cancelled))
         ));
     });
@@ -529,21 +541,21 @@ fn borrowed_filter_distinguishes_empty_from_unevaluated_items() {
     with_standalone_context(|ctx| {
         let vars = JsonVariables::default();
         let [doc, path, ..] = arguments(r#"[{"n":0},{"n":2},{"n":3}]"#, "$[*]?(@.n>1)");
-        let FirstDocument::Row(row) = vars.input(&doc, &path).first_document(ctx).unwrap() else {
+        let FirstDocument::Row(row) = first_document(&vars, &doc, &path, ctx).unwrap() else {
             panic!("expected the first matching object");
         };
-        assert_eq!(row.field().member(b"n").unwrap().scalar(), Some("2"));
+        assert_eq!(row.member(b"n").unwrap().scalar(), Some("2"));
         for data in ["[]", r#"[{"n":0},{"n":1}]"#] {
             let [doc, _, ..] = arguments(data, "$");
             assert!(matches!(
-                vars.input(&doc, &path).first_document(ctx),
+                first_document(&vars, &doc, &path, ctx),
                 Ok(FirstDocument::Empty)
             ));
         }
         for path in ["$[*]?(@.n>1)", "strict $[*]?(@.n>1)"] {
             let [doc, path, ..] = arguments(r#"[{"n":[2]},{"n":3}]"#, path);
             assert!(matches!(
-                vars.input(&doc, &path).first_document(ctx),
+                first_document(&vars, &doc, &path, ctx),
                 Ok(FirstDocument::Evaluate)
             ));
         }

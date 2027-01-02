@@ -178,15 +178,17 @@ impl PhysicalExpr {
 
 impl JsonInteger {
     pub fn borrow_slots(&self) -> Option<values::JsonFields<usize>> {
-        if self.source.is_some() {
-            return None;
-        }
+        let path = match (&self.source, &self.lookup) {
+            (Some((Source::Slot(inner), _)), Lookup::First { slot, .. }) if inner != slot => {
+                return None;
+            }
+            (Some((Source::Slot(inner), _)), _) => Some(*inner),
+            (_, Lookup::First { slot, .. }) => Some(*slot),
+            _ => None,
+        };
         Some(values::JsonFields {
             document: self.document,
-            path: match self.lookup {
-                Lookup::First { slot, .. } => Some(slot),
-                _ => None,
-            },
+            path,
         })
     }
 
@@ -195,16 +197,39 @@ impl JsonInteger {
         fields: values::JsonFields<&[u8]>,
         ctx: EvalContext<'_>,
     ) -> Result<Option<ScalarValue>, Error> {
-        if let Lookup::First { vars, .. } = &self.lookup {
-            let Some(code) = fields.path else {
+        self.project_bytes(fields.document, |_| fields.path, ctx)
+    }
+
+    fn project_bytes<'a>(
+        &self,
+        data: &[u8],
+        path: impl Fn(usize) -> Option<&'a [u8]>,
+        ctx: EvalContext<'_>,
+    ) -> Result<Option<ScalarValue>, Error> {
+        let item = if let Some((source, vars)) = &self.source {
+            let code = match source {
+                Source::Path(value) => value.packed_json(Oid::JSONPATH),
+                Source::Slot(slot) => path(*slot),
+            };
+            let Some(code) = code else { return Ok(None) };
+            match vars.first_packed_document(data, code, ctx.functions)? {
+                FirstDocument::Row(field) => Some(field),
+                FirstDocument::Empty => return Ok(Some(ScalarValue::NULL)),
+                FirstDocument::Evaluate => return Ok(None),
+            }
+        } else {
+            None
+        };
+        if let Lookup::First { slot, vars } = &self.lookup {
+            let Some(code) = path(*slot) else {
                 return Ok(None);
             };
-            return self.convert(vars.first_packed_scalar(fields.document, code, ctx.functions)?);
+            return self.convert(vars.first_packed_scalar(data, item, code, ctx.functions)?);
         }
-        let Some(field) = JsonField::read(fields.document) else {
-            return Ok(None);
-        };
-        self.project_field(field, ctx)
+        match item.or_else(|| JsonField::read(data)) {
+            Some(field) => self.project_field(field, ctx),
+            None => Ok(None),
+        }
     }
 
     fn project_field(
@@ -240,49 +265,13 @@ impl JsonInteger {
         let Some(doc) = get(self.document) else {
             return Ok(None);
         };
-        let item = if let Some((source, vars)) = &self.source {
-            let path = match source {
-                Source::Path(path) => path,
-                Source::Slot(slot) => {
-                    let Some(path) = get(*slot) else {
-                        return Ok(None);
-                    };
-                    path
-                }
-            };
-            match vars.input(doc, path).first_document(ctx.functions)? {
-                FirstDocument::Row(row) => Some(row),
-                FirstDocument::Empty => return Ok(Some(ScalarValue::NULL)),
-                FirstDocument::Evaluate => return Ok(None),
-            }
-        } else {
-            None
+        if doc.is_null() {
+            return Ok(Some(ScalarValue::NULL));
+        }
+        let Some(data) = doc.packed_json(Oid::JSONB) else {
+            return Ok(None);
         };
-        let raw = match &self.lookup {
-            Lookup::Fields(_) | Lookup::Constant(_) => {
-                return match item {
-                    Some(row) => self.project_field(row.field(), ctx),
-                    None => match doc.packed_json(Oid::JSONB).and_then(JsonField::read) {
-                        Some(field) => self.project_field(field, ctx),
-                        None => Ok(None),
-                    },
-                };
-            }
-            Lookup::First { slot, vars } => {
-                let Some(path) = get(*slot) else {
-                    return Ok(None);
-                };
-                if doc.is_null() || path.is_null() {
-                    return Ok(Some(ScalarValue::NULL));
-                }
-                match item {
-                    Some(ref row) => row.input(vars, path)?,
-                    None => vars.input(doc, path),
-                }
-                .first_scalar(ctx.functions)?
-            }
-        };
-        self.convert(raw)
+        self.project_bytes(data, |slot| get(slot)?.packed_json(Oid::JSONPATH), ctx)
     }
 
     fn convert(&self, raw: Option<&str>) -> Result<Option<ScalarValue>, Error> {

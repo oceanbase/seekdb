@@ -144,11 +144,42 @@ impl JsonVariables {
         Ok(())
     }
 
+    /// A downstream lookup may borrow the result of query_first. Charge
+    /// the same logical result as first_node even when no copy is made.
+    pub fn first_packed_document<'a>(
+        &self, data: &'a [u8], code: &[u8], ctx: FunctionContext<'_>,
+    ) -> Result<FirstDocument<'a>> {
+        let Some((projection, remaining, lax)) = JsonPathInput::project_bytes(ctx, data, None, self.object.as_ref(), code)? else {
+            return Ok(FirstDocument::Evaluate);
+        };
+        let node = match projection {
+            Projection::Single(node) => node,
+            Projection::Elements(array) if array.count() == 0 => return Ok(FirstDocument::Empty),
+            Projection::Elements(array) => array.child(0).map_err(invalid)?,
+            Projection::Filter(array, steps) if lax => {
+                match scan::first_match(array, steps, data, code, ctx)? {
+                    Some(Lookup::Found(node)) => node,
+                    Some(Lookup::Empty) => return Ok(FirstDocument::Empty),
+                    None => return Ok(FirstDocument::Evaluate),
+                }
+            }
+            Projection::Filter(..) => return Ok(FirstDocument::Evaluate),
+        };
+        if !matches!(node.kind(), "array" | "object") {
+            return Ok(FirstDocument::Evaluate);
+        }
+        if node.encoded_len().max(node.text_len().map_err(invalid)?) > remaining {
+            return Err(fail(SqlState::OUT_OF_MEMORY, "query memory limit exceeded"));
+        }
+        Ok(FirstDocument::Row(JsonField(node)))
+    }
+
     /// Consume the same binary program and budget as a decoded first-item call.
     pub fn first_packed_scalar<'a>(
-        &self, data: &'a [u8], code: &'a [u8], ctx: FunctionContext<'_>,
+        &self, data: &'a [u8], item: Option<JsonField<'a>>, code: &[u8], ctx: FunctionContext<'_>,
     ) -> Result<Option<&'a str>> {
-        let result = JsonPathInput::project_bytes(ctx, data, None, self.object.as_ref(), code)?;
+        let position = item.map(|i| i.0.position(data).map_err(invalid)).transpose()?;
+        let result = JsonPathInput::project_bytes(ctx, data, position, self.object.as_ref(), code)?;
         JsonPathInput::scalar_result(result, 0)
     }
 
@@ -174,7 +205,7 @@ pub struct JsonPathInput<'a> {
 
 /// Distinguish an empty sequence from a path requiring full evaluation.
 pub enum FirstDocument<'a> {
-    Row(JsonTableRow<'a>),
+    Row(JsonField<'a>),
     Empty,
     Evaluate,
 }
@@ -208,12 +239,6 @@ impl<'a> JsonPathInput<'a> {
         document_root(data, position).map(Some)
     }
 
-    /// Borrow a single scalar when the existing JSONPath projection can
-    /// prove its cardinality. Mode::First charges only the scalar spelling.
-    pub fn first_scalar(self, ctx: FunctionContext<'_>) -> Result<Option<&'a str>> {
-        self.projected_scalar(ctx, 0)
-    }
-
     // Mode::Rows also charges its output slot. Both modes validate vars.
     fn projected_scalar(self, ctx: FunctionContext<'_>, overhead: usize) -> Result<Option<&'a str>> {
         Self::scalar_result(self.projected(ctx)?, overhead)
@@ -232,36 +257,6 @@ impl<'a> JsonPathInput<'a> {
         Ok(raw)
     }
 
-    /// A downstream lookup may borrow the result of query_first. Charge
-    /// the same logical result as first_node even when no copy is made.
-    pub fn first_document(self, ctx: FunctionContext<'_>) -> Result<FirstDocument<'a>> {
-        let Some((projection, remaining, lax)) = self.projected(ctx)? else {
-            return Ok(FirstDocument::Evaluate);
-        };
-        let node = match projection {
-            Projection::Single(node) => node,
-            Projection::Elements(array) if array.count() == 0 => return Ok(FirstDocument::Empty),
-            Projection::Elements(array) => array.child(0).map_err(invalid)?,
-            Projection::Filter(array, steps) if lax => {
-                let data = self.doc.packed_json(Oid::JSONB).ok_or(Error::InvalidProgram)?;
-                let code = self.path.packed_json(Oid::JSONPATH).ok_or(Error::InvalidProgram)?;
-                match scan::first_match(array, steps, data, code, ctx)? {
-                    Some(Lookup::Found(node)) => node,
-                    Some(Lookup::Empty) => return Ok(FirstDocument::Empty),
-                    None => return Ok(FirstDocument::Evaluate),
-                }
-            }
-            Projection::Filter(..) => return Ok(FirstDocument::Evaluate),
-        };
-        if !matches!(node.kind(), "array" | "object") {
-            return Ok(FirstDocument::Evaluate);
-        }
-        if node.encoded_len().max(node.text_len().map_err(invalid)?) > remaining {
-            return Err(fail(SqlState::OUT_OF_MEMORY, "query memory limit exceeded"));
-        }
-        Ok(FirstDocument::Row(JsonTableRow { doc: self.doc, node }))
-    }
-
     fn projected(self, ctx: FunctionContext<'_>) -> Result<Option<(Projection<'a, 'a>, usize, bool)>> {
         let Some(code) = self.path.packed_json(Oid::JSONPATH) else {
             return Ok(None);
@@ -270,10 +265,10 @@ impl<'a> JsonPathInput<'a> {
         Self::project_bytes(ctx, data, self.position, self.vars, code)
     }
 
-    fn project_bytes(
+    fn project_bytes<'p>(
         ctx: FunctionContext<'_>, data: &'a [u8], position: Option<pg::jsonb::Position>,
-        vars: Option<&ScalarValue>, code: &'a [u8],
-    ) -> Result<Option<(Projection<'a, 'a>, usize, bool)>> {
+        vars: Option<&ScalarValue>, code: &'p [u8],
+    ) -> Result<Option<(Projection<'a, 'p>, usize, bool)>> {
         ctx.control.check()?;
         let remaining = ctx
             .control
