@@ -310,3 +310,46 @@ fn wide_images_can_cross_the_directory_size_limit_in_both_directions() {
     assert_eq!(restored.len(), MAX_ROW_BYTES);
     assert!(restored == full);
 }
+
+#[test]
+fn narrow_resident_projection_validates_unselected_columns_and_trailer() {
+    use std::sync::Arc;
+    use storage_row::RowView;
+
+    let column = |id, storage_type| Column {
+        id,
+        storage_type,
+        nullable: false,
+        added: 0,
+        dropped: None,
+        missing: None,
+    };
+    let layout = Layout::new(0, vec![
+        column(1, StorageType::I64),
+        column(3, StorageType::Bytes),
+        column(5, StorageType::I64),
+    ]).unwrap();
+    let read = |id, unused: Option<&[u8]>, generation| {
+        let mut image = Encoder::with_capacity(80);
+        image.push(3, Some(b"doc")).unwrap();
+        image.push(id, unused).unwrap();
+        image.push(Layout::WRITER_XID, Some(&77u32.to_le_bytes())).unwrap();
+        let image: Arc<[u8]> = image.finish_image(generation).unwrap().into();
+        let mut fields = Vec::new();
+        let writer = layout.visit_with_writer(
+            RowView::Unprojected(&image).into(),
+            Some(&[Layout::WRITER_XID, 3, 3]),
+            |id, bytes| {
+                fields.push((id, bytes?.to_vec()));
+                Some(())
+            },
+        )?;
+        Some((writer, fields))
+    };
+    let integer = 42i64.to_le_bytes();
+    assert_eq!(read(5, Some(&integer), 0), Some((Some(77), vec![(3, b"doc".to_vec())])));
+    assert_eq!(read(5, None, 0), None);
+    assert_eq!(read(5, Some(&integer[..4]), 0), None);
+    assert_eq!(read(6, Some(&integer), 0), None);
+    assert_eq!(read(5, Some(&integer), 1), None);
+}
