@@ -16,6 +16,8 @@
 //! offsets relative to the payload. Objects store sorted keys before values.
 //! Scalars retain their exact JSON spelling so reading a decimal never rounds it.
 mod builder;
+mod ordering;
+pub use ordering::compare;
 use super::{Error, Subscript};
 pub use builder::{encode, encode_with_budget};
 
@@ -281,12 +283,14 @@ impl<'a> Node<'a> {
         }
     }
 
-    pub fn extract_text(self) -> Result<Option<String>, Error> {
-        match self.tag {
-            NULL => Ok(None),
-            STRING => Ok(Some(self.string()?.into_owned())),
-            _ => self.text().map(Some),
-        }
+    pub fn extract_text(self) -> Result<Option<std::borrow::Cow<'a, str>>, Error> {
+        use std::borrow::Cow;
+        Ok(match self.tag {
+            NULL => None,
+            STRING => Some(self.string()?),
+            ARRAY | OBJECT => Some(Cow::Owned(self.text()?)),
+            _ => self.scalar()?.map(Cow::Borrowed),
+        })
     }
 
     /// PostgreSQL's uncompressed size is observable through pg_column_size
@@ -337,7 +341,7 @@ impl<'a> Node<'a> {
         Ok(offset)
     }
 
-    pub(super) fn string(self) -> Result<std::borrow::Cow<'a, str>, Error> {
+    fn string(self) -> Result<std::borrow::Cow<'a, str>, Error> {
         let raw = self.scalar()?.ok_or(Error::Syntax)?;
         super::escape::unquote(raw)
     }

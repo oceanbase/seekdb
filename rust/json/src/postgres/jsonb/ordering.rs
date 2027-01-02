@@ -14,10 +14,7 @@
 
 //! PostgreSQL JSONB order over borrowed binary documents.
 
-use super::{
-    jsonb::{self, Node},
-    Error,
-};
+use super::{encode, Error, Node, ARRAY, FALSE, NULL, NUMBER, OBJECT, STRING, TRUE};
 use smallvec::SmallVec;
 use std::cmp::Ordering;
 
@@ -32,17 +29,19 @@ enum Kind {
     Object,
 }
 
-fn kind(node: Node<'_>, root: bool) -> Kind {
-    match node.kind() {
+#[inline]
+fn kind(node: Node<'_>, root: bool) -> Result<Kind, Error> {
+    Ok(match node.tag {
         // Only at the root does PG compare [] with a scalar wrapper of length one.
-        "array" if root && node.count() == 0 => Kind::EmptyRootArray,
-        "null" => Kind::Null,
-        "string" => Kind::String,
-        "number" => Kind::Number,
-        "boolean" => Kind::Boolean,
-        "array" => Kind::Array,
-        _ => Kind::Object,
-    }
+        ARRAY if root && node.count == 0 => Kind::EmptyRootArray,
+        NULL => Kind::Null,
+        STRING => Kind::String,
+        NUMBER => Kind::Number,
+        FALSE | TRUE => Kind::Boolean,
+        ARRAY => Kind::Array,
+        OBJECT => Kind::Object,
+        _ => return Err(Error::Syntax),
+    })
 }
 
 // Normalization has expanded exponents, removed leading zeroes and
@@ -89,14 +88,14 @@ impl<'a> Node<'a> {
         let mut parents = SmallVec::<[Frame; 2]>::new();
         let (mut left, mut right) = (self, other);
         loop {
-            let a = kind(left, parents.is_empty());
-            let b = kind(right, parents.is_empty());
+            let a = kind(left, parents.is_empty())?;
+            let b = kind(right, parents.is_empty())?;
             if a != b {
                 return Ok(a.cmp(&b) as i32);
             }
             let result = match a {
                 Kind::Null | Kind::EmptyRootArray => 0,
-                Kind::Boolean => left.scalar()?.cmp(&right.scalar()?) as i32,
+                Kind::Boolean => left.tag.cmp(&right.tag) as i32,
                 Kind::Number => number(
                     left.scalar()?.ok_or(Error::Syntax)?,
                     right.scalar()?.ok_or(Error::Syntax)?,
@@ -104,7 +103,11 @@ impl<'a> Node<'a> {
                 Kind::String => string(&left.string()?, &right.string()?),
                 Kind::Array | Kind::Object => {
                     let order = left.count().cmp(&right.count());
-                    if order.is_eq() && left.count() != 0 {
+                    // Identical subtrees need no traversal. A byte mismatch still
+                    // needs a semantic comparison (e.g. 1 and 1.00). Bound the
+                    // prefix work on deep documents with large common tails.
+                    let identical = left.data.len() <= 4096 && left.data == right.data;
+                    if order.is_eq() && !identical && left.count() != 0 {
                         if parents.len() >= crate::DEFAULT_MAX_DEPTH as usize {
                             return Err(Error::Depth);
                         }
@@ -150,7 +153,7 @@ pub fn compare(left: &str, right: &str) -> Result<Ordering, Error> {
     if left == right {
         return Ok(Ordering::Equal);
     }
-    let left = jsonb::encode(left)?;
-    let right = jsonb::encode(right)?;
+    let left = encode(left)?;
+    let right = encode(right)?;
     Ok(Node::root(&left)?.compare(Node::root(&right)?)?.cmp(&0))
 }

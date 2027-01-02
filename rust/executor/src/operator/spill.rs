@@ -219,9 +219,10 @@ impl SortRow {
 fn eligible(slot: usize, value: &ScalarValue, keys: &[BoundSortKey<'_>]) -> bool {
     // Keep the existing spill policy independent of the in-memory index layout.
     const MIN_SPILL_BYTES: usize = 33;
-    matches!(value.as_bytes(), Ok(Some(bytes)) if bytes.len() >= MIN_SPILL_BYTES)
+    // Asking for bytes may render a binary JSON key that must stay resident.
+    !keys.iter().any(|key| key.key.slot.0 == slot)
+        && matches!(value.as_bytes(), Ok(Some(bytes)) if bytes.len() >= MIN_SPILL_BYTES)
         && value.retained_payload_bytes() > size_of::<Payload>()
-        && !keys.iter().any(|key| key.key.slot.0 == slot)
 }
 
 #[derive(Clone)]

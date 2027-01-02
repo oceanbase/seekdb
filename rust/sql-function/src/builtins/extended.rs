@@ -237,10 +237,11 @@ fn jsonb_result(
         return Ok(ScalarValue::NULL);
     };
     if as_text {
-        return Ok(node
-            .extract_text()
-            .map_err(|_| Error::InvalidText)?
-            .map_or(ScalarValue::NULL, text));
+        let value = node.extract_text().map_err(|_| Error::InvalidText)?;
+        return match value {
+            Some(raw) => Ok(ScalarValue::from_bytes(&Oid::TEXT.sql_type(), raw.as_bytes())?),
+            None => Ok(ScalarValue::NULL),
+        };
     }
     Ok(ScalarValue::from_json_storage(Oid::JSONB, node.to_bytes())?)
 }
@@ -952,7 +953,7 @@ fn jsonb_exists_keys(call: &FunctionCall<'_>, all: bool) -> Result<ScalarValue, 
     }
     for key in keys.elements.iter().flatten() {
         let found = if document.kind() == "array" {
-            names.contains(key)
+            names.contains(key.as_str())
         } else {
             document.exists(key).map_err(|_| Error::InvalidText)?
         };

@@ -325,3 +325,28 @@ fn member_lookup_distinguishes_equal_length_keys_and_missing_values() {
         }
     }
 }
+
+#[test]
+fn binary_order_resumes_after_equal_nested_children() {
+    let compare = |a: &str, b: &str| {
+        let a = jsonb::encode(a).unwrap();
+        let b = jsonb::encode(b).unwrap();
+        jsonb::Node::root(&a)
+            .unwrap()
+            .compare(jsonb::Node::root(&b).unwrap())
+            .unwrap()
+    };
+    for size in [0, 31, 32, 4096, 8192] {
+        let prefix = format!(r#"{{"k":["{}",1.00,true,null]}}"#, "x".repeat(size));
+        let left = format!(r#"[{prefix},{{"k":[-11.30,"a"]}}]"#);
+        let right = format!(r#"[{prefix},{{"k":[-11.3,"A"]}}]"#);
+        assert_eq!(compare(&left, &right), 32);
+        assert_eq!(compare(&right, &left), -32);
+        assert_eq!(compare(&left, &left.replace("-11.30", "-11.3000")), 0);
+    }
+    assert_eq!(compare("[]", "null"), -1);
+    assert_eq!(compare("[[]]", "[null]"), 1);
+    assert_eq!(compare("[999]", "[0,0]"), -1);
+    assert_eq!(compare(r#"{"z":0}"#, r#"{"aa":0}"#), 25);
+    assert_eq!(compare("-0.00000000000000000001", "-0.00000000000000000002"), 1);
+}
