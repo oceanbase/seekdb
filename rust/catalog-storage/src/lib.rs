@@ -141,7 +141,7 @@ pub trait View: Sync {
     fn lock_activity(&self) -> error::Result<LockSnapshot>;
     fn sstable_bytes(&self, tablet: TabletId) -> error::Result<u64>;
     fn version(&self) -> u64;
-    /// None when the snapshot sees private catalog changes or predates the slot.
+    /// None when this slot has private changes or the snapshot predates its generation.
     fn cache_generation(&self, slot: u16) -> Option<u64>;
     fn physical_layout(&self, tablet: TabletId) -> error::Result<Option<Layout>>;
     /// Whether a visible catalog key was absent before the caller's writes.

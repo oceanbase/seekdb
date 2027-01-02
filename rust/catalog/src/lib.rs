@@ -752,7 +752,7 @@ impl<'a> DatabaseCatalog<'a> {
     }
 
     /// Read-only lookups may share published entries. A transaction with
-    /// private catalog writes opts out via the snapshot's cache generation.
+    /// private catalog writes excludes affected slots via the snapshot's cache generation.
     fn reader<'s>(&self, snapshot: &'s dyn View) -> Reader<'s>
     where
         'a: 's,

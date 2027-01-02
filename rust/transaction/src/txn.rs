@@ -694,21 +694,29 @@ impl Snapshot {
     /// A latest-only cache may serve this view only if the key hasn't
     /// changed since its snapshot. Never export private writes to that cache.
     pub fn cache_generation(&self, slot: u16) -> Option<u64> {
-        self.visible_generation(|live| live.generations.get(&slot).copied().unwrap_or(0))
+        let state = self.handles.reader.state.read().unwrap();
+        if self.private_catalog {
+            // Catalog writes register their slots before becoming visible.
+            // Later writes and savepoint rollback can only add exclusions.
+            // Check under the publication lock and fail closed once the
+            // workspace retires, including for snapshots held past abort.
+            let owner = self.view.transaction?.tx;
+            let entry = state.transactions.get(&owner)?;
+            if entry.outcome() != Outcome::Active || entry.workspace.get()?.invalidations.contains(&slot) {
+                return None;
+            }
+        }
+        let version = state.live.generations.get(&slot).copied().unwrap_or(0);
+        (version <= self.version()).then_some(version)
     }
 
     /// Whole plans can depend on several catalog keys, including overloads.
     /// Data-only commits leave the catalog generation unchanged.
     pub fn catalog_generation(&self) -> Option<u64> {
-        self.visible_generation(|live| live.last_invalidation)
-    }
-
-    fn visible_generation(&self, generation: impl FnOnce(&LiveState) -> u64) -> Option<u64> {
         if self.private_catalog {
             return None;
         }
-        let state = self.handles.reader.state.read().unwrap();
-        let version = generation(&state.live);
+        let version = self.handles.reader.state.read().unwrap().live.last_invalidation;
         (version <= self.version()).then_some(version)
     }
 
