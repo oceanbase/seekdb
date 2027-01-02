@@ -14,7 +14,7 @@
 
 //! Physical types describe stored bytes. SQL names and expressions stay above storage.
 
-use crate::{Fields, Selection};
+use crate::{Fields, RowInput, RowView, Selection};
 
 /// Payload encoding shared by table rows and storage blocks.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -190,18 +190,28 @@ impl Layout {
     /// Decode the stored columns and the originating transaction, if selected.
     /// Covering indexes contain column projections without transaction IDs.
     pub fn visit_with_writer<'a>(
-        &'a self, row: crate::RowView<'a>, selected: Option<&[u32]>,
+        &'a self, row: RowInput<'a>, selected: Option<&[u32]>,
         emit: impl FnMut(u32, Option<&'a [u8]>) -> Option<()>,
     ) -> Option<Option<u32>> {
-        let projected = selected.is_some() && !matches!(row, crate::RowView::Unprojected(_));
         let selection = selected.map_or(Selection::All, Selection::Only);
-        let writer = self.visit_image(row.bytes(), selection, projected, emit)?;
+        let writer = match row {
+            RowInput::Image(view) => {
+                let projected = selected.is_some() && !matches!(view, RowView::Unprojected(_));
+                self.visit_image(view.bytes(), selection, projected, emit)?
+            }
+            RowInput::Columns { generation, writer, fields } => {
+                let mut fields = fields.iter().copied();
+                self.visit_columns(generation, selection, selected.is_some(), || fields.next(), emit)?;
+                if fields.next().is_some() { return None; }
+                writer
+            }
+        };
         Some(writer.filter(|_| selection.includes(Self::WRITER_XID)))
     }
 
     fn visit_image<'a>(
         &'a self, row: &'a [u8], selection: Selection<'_>, projected: bool,
-        mut emit: impl FnMut(u32, Option<&'a [u8]>) -> Option<()>,
+        emit: impl FnMut(u32, Option<&'a [u8]>) -> Option<()>,
     ) -> Option<Option<u32>> {
         let mut fields = Fields::new(row)?;
         let generation = if self.generation == 0 {
@@ -210,24 +220,7 @@ impl Layout {
             // Every complete image carries a fixed-width generation trailer.
             u32::from_le_bytes(*row.last_chunk()?)
         };
-        if generation > self.generation {
-            return None;
-        }
-        for c in &self.columns[1..] {
-            if projected && !selection.includes(c.id) { continue; }
-            let value = if c.present(generation) {
-                let (id, value) = fields.next_value()??;
-                if id != c.id || !c.accepts(value) {
-                    return None;
-                }
-                value
-            } else {
-                c.missing.as_deref()
-            };
-            if c.present(self.generation) && selection.includes(c.id) {
-                emit(c.id, value)?;
-            }
-        }
+        self.visit_columns(generation, selection, projected, || fields.next_value().flatten(), emit)?;
         let mut trailer = fields.next_value()??;
         let writer = if trailer.0 == Self::WRITER_XID {
             let xid = match trailer.1 {
@@ -245,5 +238,33 @@ impl Layout {
             return None;
         }
         Some(writer)
+    }
+
+    // Apply the same schema history and type checks to both sources.
+    #[inline]
+    fn visit_columns<'a>(
+        &'a self, generation: u32, selection: Selection<'_>, projected: bool,
+        mut next: impl FnMut() -> Option<(u32, Option<&'a [u8]>)>,
+        mut emit: impl FnMut(u32, Option<&'a [u8]>) -> Option<()>,
+    ) -> Option<()> {
+        if generation > self.generation {
+            return None;
+        }
+        for c in &self.columns[1..] {
+            if projected && !selection.includes(c.id) { continue; }
+            let value = if c.present(generation) {
+                let (id, value) = next()?;
+                if id != c.id || !c.accepts(value) {
+                    return None;
+                }
+                value
+            } else {
+                c.missing.as_deref()
+            };
+            if c.present(self.generation) && selection.includes(c.id) {
+                emit(c.id, value)?;
+            }
+        }
+        Some(())
     }
 }

@@ -726,6 +726,30 @@ enum ScanCandidate<'a> {
 }
 
 impl ScanCandidate<'_> {
+    #[inline]
+    fn visit_image<T>(
+        self, read: &TabletRead, mut visit: impl FnMut(&[u8], ScanVersion, storage_row::RowView<'_>) -> T,
+    ) -> Result<Option<T>, Error> {
+        use storage_row::RowView;
+        match self {
+            Self::Batch(mut batch) => batch.next_view(|key, version, value| {
+                value.map(|view| visit(key, ScanVersion::Committed { version }, view))
+            }).unwrap().map_err(Error::sstable),
+            Self::Resolved(row) => Ok(visible_entry(row)
+                .map(|(key, row)| visit(&key, ScanVersion::from_visible(row.version), RowView::Shared(&row.value)))),
+            Self::Memory(key, change) => {
+                let version = ScanVersion::from_visible(change.version);
+                Ok(read.change_bytes(&key, change)?.map(|bytes| {
+                    let view = match &bytes {
+                        ChangeValue::Resident(row) => RowView::Shared(row),
+                        ChangeValue::Materialized(row) => RowView::Borrowed(row),
+                    };
+                    visit(&key, version, view)
+                }))
+            }
+        }
+    }
+
     #[inline(always)]
     fn into_row(self, read: &TabletRead) -> Result<Option<(Vec<u8>, VisibleRow)>, Error> {
         match self {
@@ -827,37 +851,35 @@ impl TabletScan {
         &mut self,
         mut visit: impl FnMut(&[u8], ScanVersion, &[u8]) -> T,
     ) -> Result<Option<T>, Error> {
-        self.next_view(false, |key, version, row| visit(key, version, row.bytes()))
+        self.next_view(|key, version, row| visit(key, version, row.bytes()))
     }
 
     #[inline]
     pub(crate) fn next_view<T>(
         &mut self,
-        decode: bool,
         mut visit: impl FnMut(&[u8], ScanVersion, storage_row::RowView<'_>) -> T,
     ) -> Result<Option<T>, Error> {
-        use storage_row::RowView;
-        self.pull(|candidate, read| match candidate {
-            ScanCandidate::Batch(mut batch) => batch.next_view(|key, version, value| {
-                value.map(|view| visit(key, ScanVersion::Committed { version }, view))
-            }).unwrap().map_err(Error::sstable),
-            ScanCandidate::Resolved(row) => Ok(visible_entry(row)
-                .map(|(key, row)| visit(&key, ScanVersion::from_visible(row.version), RowView::Shared(&row.value)))),
-            ScanCandidate::Memory(key, change) => {
-                let version = ScanVersion::from_visible(change.version);
-                if decode && read.columns.is_some() {
+        self.pull(|candidate, read| candidate.visit_image(read, &mut visit))
+    }
+
+    #[inline]
+    pub(crate) fn next_for_decode<T>(
+        &mut self,
+        mut visit: impl FnMut(&[u8], storage_row::RowInput<'_>) -> T,
+    ) -> Result<Option<T>, Error> {
+        self.pull(|candidate, read| {
+            match candidate {
+                ScanCandidate::Batch(mut batch) => return batch.next_for_decode(|key, _, value| {
+                    value.map(|input| visit(key, input))
+                }).unwrap().map_err(Error::sstable),
+                ScanCandidate::Memory(ref key, ref change) if read.columns.is_some() => {
                     if let Some(ChangeValue::Resident(row)) = &change.value {
-                        return Ok(Some(visit(&key, version, RowView::Unprojected(row))));
+                        return Ok(Some(visit(key, storage_row::RowView::Unprojected(row).into())));
                     }
                 }
-                Ok(read.change_bytes(&key, change)?.map(|bytes| {
-                    let view = match &bytes {
-                        ChangeValue::Resident(row) => RowView::Shared(row),
-                        ChangeValue::Materialized(row) => RowView::Borrowed(row),
-                    };
-                    visit(&key, version, view)
-                }))
+                _ => {}
             }
+            candidate.visit_image(read, |key, _, view| visit(key, view.into()))
         })
     }
 

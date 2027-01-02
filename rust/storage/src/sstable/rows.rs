@@ -344,6 +344,31 @@ impl StoredValue {
     }
 
     #[inline]
+    fn borrow_columns<'a>(
+        &'a self, source: RowSource<'a>, slots: &'a mut [(u32, Option<&'a [u8]>)],
+    ) -> Option<storage_row::RowInput<'a>> {
+        let Self::Columns { generation, writer, fields } = self else { return None };
+        let fields = &source.fields[fields.start as usize..fields.end as usize];
+        let slots = slots.get_mut(..fields.len())?;
+        let mut size = storage_row::IMAGE_HEADER_BYTES
+            + writer.as_ref().map_or(0, |id| storage_row::field_size(Some(id)));
+        for (slot, (id, field)) in slots.iter_mut().zip(fields) {
+            let value = match field {
+                Some(field) => Some(field.bytes(source)?),
+                None => None,
+            };
+            size = size.checked_add(storage_row::field_size(value))?;
+            if size > super::MAX_STORED_VALUE_BYTES { return None; }
+            *slot = (*id, value);
+        }
+        Some(storage_row::RowInput::Columns {
+            generation: *generation,
+            writer: writer.map(u32::from_le_bytes),
+            fields: slots,
+        })
+    }
+
+    #[inline]
     fn read(&self, table: &Sstable, source: RowSource<'_>) -> Result<Arc<[u8]>> {
         match self {
             Self::Columns { generation, writer, fields } => {
@@ -1035,6 +1060,32 @@ impl RowBatch<'_> {
         })();
         if result.is_err() { self.fail(); }
         Some(result)
+    }
+
+    /// Decode narrow projections in the pinned batch. A raw reader still
+    /// gets its framed bytes. Overflow fields keep the owned image path.
+    #[inline]
+    pub fn next_for_decode<T>(
+        &mut self,
+        visit: impl FnOnce(&[u8], u64, Option<storage_row::RowInput<'_>>) -> T,
+    ) -> Option<Result<T>> {
+        let batch = &self.cursor.batch;
+        let rows = &batch.output.rows[batch.remaining.clone()];
+        let row = if self.cursor.plan.reverse { rows.last()? } else { rows.first()? };
+        let mut slots = [(0, None); 8];
+        if let Some(input) = row.payload.borrow_columns(batch.source(), &mut slots) {
+            let version = match version_number(row.version) {
+                Ok(version) => version,
+                Err(error) => {
+                    self.fail();
+                    return Some(Err(error));
+                }
+            };
+            let value = visit(&batch.output.keys[row.key.clone()], version, Some(input));
+            self.advance();
+            return Some(Ok(value));
+        }
+        self.next_view(|key, version, view| visit(key, version, view.map(Into::into)))
     }
 
     /// Discard a shadowed version without following LOBs or building a row image.

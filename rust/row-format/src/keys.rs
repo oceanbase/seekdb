@@ -674,7 +674,7 @@ impl CoveringKey {
         if self.included.is_empty() {
             if !image.is_empty() { return Err(Error::InvalidRow); }
         } else {
-            codec.decode_fields(storage_row::RowView::Borrowed(image), Some(&self.included), &mut values)?;
+            codec.decode_fields(storage_row::RowView::Borrowed(image).into(), Some(&self.included), &mut values)?;
         }
         Ok(values)
     }

@@ -274,6 +274,24 @@ impl<'a> RowView<'a> {
     }
 }
 
+/// A layout decoder can consume selected fields directly while a batch
+/// is pinned. Only an image may have an owner that survives the callback.
+#[derive(Clone, Copy)]
+pub enum RowInput<'a> {
+    Image(RowView<'a>),
+    Columns {
+        generation: u32,
+        writer: Option<u32>,
+        fields: &'a [(u32, Option<&'a [u8]>)],
+    },
+}
+
+impl<'a> From<RowView<'a>> for RowInput<'a> {
+    fn from(row: RowView<'a>) -> Self {
+        Self::Image(row)
+    }
+}
+
 /// Pull a single encoded row for immediate decoding, or use Iterator::next
 /// when the caller needs to keep the encoded bytes across cursor advances.
 pub trait RowScan: Iterator<Item = error::Result<ScannedRow>> {
@@ -281,8 +299,8 @@ pub trait RowScan: Iterator<Item = error::Result<ScannedRow>> {
 
     /// Immediate layout decoding can apply the projection in place.
     /// Raw callbacks and Iterator::next always receive projected bytes.
-    fn next_for_decode<T>(&mut self, visit: impl FnMut(&[u8], RowView<'_>) -> T) -> error::Result<Option<T>> {
-        self.next_with(visit)
+    fn next_for_decode<T>(&mut self, mut visit: impl FnMut(&[u8], RowInput<'_>) -> T) -> error::Result<Option<T>> {
+        self.next_with(|key, row| visit(key, row.into()))
     }
 }
 
