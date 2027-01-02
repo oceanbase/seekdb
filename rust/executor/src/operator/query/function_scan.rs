@@ -275,7 +275,7 @@ impl<'a> LateralFunctions<'a> {
         Ok((!batch.is_empty()).then_some(batch))
     }
 
-    fn validate(&self, right: &[ScalarValue]) -> Result<(), Error> {
+    pub(super) fn validate(&self, right: &[ScalarValue]) -> Result<(), Error> {
         if right.len() != self.layout.len() {
             return Err(Error::InvalidRow);
         }

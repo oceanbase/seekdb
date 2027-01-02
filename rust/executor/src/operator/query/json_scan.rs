@@ -31,7 +31,7 @@ enum Output<'a> {
 
 struct ActiveProbe {
     left: Row,
-    probe: Probe,
+    probe: Option<Probe>,
     forward: bool,
 }
 
@@ -207,6 +207,8 @@ impl<'a, T, I> Source<'a, T, I> {
             memory,
             &mut |outer| {
                 let functions = LateralFunctions::new(self.layout, self.functions, false, memory);
+                let root = eval.outer.is_none()
+                    .then(|| self.functions[0].expression.root_projection()).flatten();
                 let mut charge = memory.reserve();
                 let mut current: Option<ActiveProbe> = None;
                 let mut stats = crate::operator::ProbeStats::default();
@@ -224,15 +226,15 @@ impl<'a, T, I> Source<'a, T, I> {
                     };
                     let mut next = || loop {
                         control.check()?;
-                        if let Some(active) = &mut current {
+                        if let Some(ActiveProbe { left, probe: Some(probe), forward }) = &mut current {
                             let destination = match &mut output {
                                 Output::Count => None,
-                                Output::Slots(out) if active.forward => Some(&mut **out),
+                                Output::Slots(out) if *forward => Some(&mut **out),
                                 _ => Some(&mut slots),
                             };
                             let count = functions.read_batch(
-                                &mut active.probe,
-                                &active.left,
+                                probe,
+                                left,
                                 params,
                                 eval,
                                 limit,
@@ -242,7 +244,8 @@ impl<'a, T, I> Source<'a, T, I> {
                                 stats.rows += count as u64;
                                 return Ok::<_, R::Error>(Some(size));
                             }
-                            current = None;
+                        }
+                        if current.take().is_some() {
                             charge.resize(0)?;
                         }
                         let Some(mut batch) = outer(NonZeroUsize::MIN)? else {
@@ -253,16 +256,28 @@ impl<'a, T, I> Source<'a, T, I> {
                         }
                         let left = batch.pop().ok_or(Error::InvalidRow)?;
                         charge.resize(super::row_bytes(&left))?;
-                        let probe = functions.open(&left, params, eval)?;
                         let forward = matches!(output, Output::Slots(_))
                             && projection
                                 .is_some_and(|p| forwards_right(p, left.len(), self.layout.len()));
-                        current = Some(ActiveProbe {
-                            left,
-                            probe,
-                            forward,
-                        });
                         stats.loops += 1;
+                        if let Some(root) = &root {
+                            let out = match &mut output {
+                                Output::Slots(out) if forward => &mut **out,
+                                _ => &mut slots,
+                            };
+                            let start = out.len();
+                            if root.project(&left, eval.functions.control.memory_budget_bytes(), out) {
+                                functions.validate(&out[start..])?;
+                                if !project_rows {
+                                    out.truncate(start);
+                                }
+                                stats.rows += 1;
+                                current = Some(ActiveProbe { left, probe: None, forward });
+                                return Ok(Some(NonZeroUsize::MIN));
+                            }
+                        }
+                        let probe = functions.open(&left, params, eval)?;
+                        current = Some(ActiveProbe { left, probe: Some(probe), forward });
                     };
                     let size = match &mut sample {
                         Some(sample) => sample.pull(next, |n| n.get()),

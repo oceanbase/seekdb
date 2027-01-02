@@ -529,6 +529,7 @@ pub struct JsonTablePath {
 }
 
 enum Target {
+    Root,
     Array,
     Exists,
     Value(Oid),
@@ -560,6 +561,7 @@ impl JsonTablePath {
             return None;
         }
         let target = match (opt.op, ty.oid()) {
+            (Operation::Table, _) => Target::Root,
             (Operation::Nested, _) => Target::Array,
             (Operation::Exists, Oid::BOOL) => Target::Exists,
             (
@@ -580,6 +582,7 @@ impl JsonTablePath {
         let mut spans = Vec::new();
         match program.expr.read().ok()? {
             Op::Root if !nested => {}
+            _ if matches!(target, Target::Root) => return None,
             Op::Chain(base, mut steps) if matches!(base.read().ok()?, Op::Root) => {
                 // Keep spans in the immutable program rather than copying
                 // each key. The final wildcard also consumes a depth slot.
@@ -624,6 +627,18 @@ impl JsonTablePath {
             missing_is_empty: program.lax
                 && matches!(opt.empty, Behavior::Implicit | Behavior::Null),
         })
+    }
+
+    /// A root row path emits one item. Match the document visitor's
+    /// reservation and borrow only containers, which retain the input image.
+    pub fn root_row<'a>(&self, doc: &'a ScalarValue, budget: usize) -> Option<JsonTableRow<'a>> {
+        if !matches!(self.target, Target::Root)
+            || budget.checked_sub(self.code_len)? < size_of::<JsonTableItem>()
+        {
+            return None;
+        }
+        let node = Document::root(doc.packed_json(Oid::JSONB)?).ok()?;
+        matches!(node.kind(), "object" | "array").then_some(JsonTableRow { doc, node })
     }
 
     // A missing key on an object is an empty sequence in lax mode.

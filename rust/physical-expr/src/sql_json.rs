@@ -295,6 +295,7 @@ pub(super) fn scalar<'a>(
 }
 
 mod table;
+pub use table::RootProjection;
 pub(super) enum JsonRows {
     Table(table::JsonTableRows),
     Query(sql_function::JsonPathRows),

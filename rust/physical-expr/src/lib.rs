@@ -39,6 +39,7 @@ pub use context::{with_standalone_context, EvalContext, Warning};
 pub use control::ExecControl;
 pub use diagnostic::interruption_diagnostic;
 pub use error::Error;
+pub use sql_json::RootProjection;
 pub use evaluate::{matches_filter, SetCursor, SetRows};
 pub use expression::{
     CaseSelector, ExpressionGroup, FunctionAssertion, FunctionNotice, InputSlot, IntegerMembership,
