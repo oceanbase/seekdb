@@ -6,6 +6,18 @@ bin_lt	uuid_lt	arr_lt	nest_lt	signed_zero_lt	scale_ne	le_eq	gt_ok	ge_ok
 t	t	t	t	t	t	t	t	t
 scalar_domain_arr
 {a,b}
+Warnings:
+NOTICE	00000	populated {"id":1,"item":{"n":7,"label":"ok"}}
+NOTICE	00000	null field {"id":2,"item":{"n":8,"label":null}}
+NOTICE	00000	null row {"id":3,"item":null}
+NOTICE	00000	all null {"id":4,"item":{"n":null,"label":null}}
+NOTICE	00000	retained after add {"id":4,"item":{"n":null,"label":null,"enabled":null}}
+NOTICE	00000	saved after add {"id":1,"item":{"n":7,"label":"ok","enabled":null}}
+NOTICE	00000	added {"id":5,"item":{"n":9,"label":"add","enabled":true}}
+NOTICE	00000	retained after drop {"id":5,"item":{"n":9,"enabled":true}}
+NOTICE	00000	dropped {"id":6,"item":{"n":10,"enabled":false}}
+Warnings:
+NOTICE	00000	typed fields {"batch":{"state":"a,\"b","qty":2,"items":[[{"n":1,"enabled":true},null],[null,{"n":2,"enabled":null}]]}}
 updated_after_ddl
 {"(9,)"}
 target_empty

@@ -186,6 +186,7 @@ pub(in crate::session) fn json_value(
 }
 
 fn json_field(access: Option<&super::Access<'_>>, clock: &crate::StatementClock, ty: SqlType, text: &str) -> error::Result<String> {
+    let ty = ty.base_type();
     match ty.builtin() {
         Some(kind @ (Oid::REGCLASS | Oid::REGTYPE | Oid::REGROLE | Oid::REGNAMESPACE | Oid::REGPROC
             | Oid::REGPROCEDURE | Oid::REGOPERATOR | Oid::REGOPER | Oid::REGCOLLATION | Oid::REGDATABASE | Oid::REGDICTIONARY)) if access.is_some() => {
@@ -208,15 +209,23 @@ fn json_field(access: Option<&super::Access<'_>>, clock: &crate::StatementClock,
             let micros = values::array::timestamp_micros(text).ok_or_else(sql_error::invalid_row)?;
             json_value(access, clock, &ScalarValue::bigint(micros), kind)
         }
-        Some(array) if array.array_element().is_some() => {
-            let element = array.array_element().ok_or_else(sql_error::invalid_row)?;
+        // Record text already contains enum labels. Named arrays use the
+        // text array syntax but still need their declared element type.
+        None if ty.is_named_enum() => quote(text),
+        _ if let Some(element) = ty.array_element_oid() => {
+            let array = ty.builtin().or_else(|| ty.domain_array_storage()).unwrap_or(Oid::TEXT_ARRAY);
+            let element = if element.is_builtin() {
+                element.sql_type()
+            } else {
+                access.ok_or_else(sql_error::unsupported)?.resolver()?.resolve_type(element, -1, Oid::INVALID)?
+            };
             let items = Array::parse(text, array).ok_or_else(sql_error::invalid_row)?;
             let fields = items
                 .elements
                 .iter()
                 .map(|v| match v {
                     None => Ok("null".to_owned()),
-                    Some(value) => json_field(access, clock, element.sql_type(), value),
+                    Some(value) => json_field(access, clock, element.clone(), value),
                 })
                 .collect::<error::Result<Vec<_>>>()?;
             // Dims are stored separately from the row-major element list.
@@ -234,7 +243,7 @@ fn json_field(access: Option<&super::Access<'_>>, clock: &crate::StatementClock,
             let columns = if let Some(fields) = ty.record_fields() {
                 fields.to_vec()
             } else {
-                access.ok_or_else(sql_error::unsupported)?.resolver()?.composite_fields(ty.base_type().oid())?
+                access.ok_or_else(sql_error::unsupported)?.resolver()?.composite_fields(ty.oid())?
             };
             let mut values = values::record::parse(text.as_bytes())
                 .map_err(|_| sql_error::invalid_row())?;
