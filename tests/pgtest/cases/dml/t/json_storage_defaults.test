@@ -93,3 +93,24 @@ SELECT jsonb_path_query_array('[1,2,3]','$[0,2,0]') AS multiple,
        jsonb_path_query_array('[1,2,3]','$[-1]') AS negative;
 DROP TABLE json_chains;
 COMMIT;
+-- Project a path before its document across an old row layout and savepoint recovery.
+CREATE TABLE json_slots(id int PRIMARY KEY, removed int, p jsonpath);
+INSERT INTO json_slots SELECT i,i,CASE WHEN i%13=0 THEN NULL ELSE '$.n'::jsonpath END
+FROM generate_series(1,140) s(i);
+ALTER TABLE json_slots DROP COLUMN removed;
+ALTER TABLE json_slots ADD COLUMN doc jsonb DEFAULT '{"n":4,"m":2}';
+SELECT sum(jsonb_path_query_first(doc,p)::int) AS original FROM json_slots;
+BEGIN;
+UPDATE json_slots SET p='$.m' WHERE id%3=0;
+UPDATE json_slots SET doc=NULL WHERE id%5=0;
+UPDATE json_slots SET doc='{"n":2.6,"m":5}' WHERE id=12;
+SELECT sum(jsonb_path_query_first(doc,p)::int) AS changed FROM json_slots;
+SAVEPOINT old_paths;
+UPDATE json_slots SET p='strict $.bad' WHERE id=73;
+--error 2203A
+SELECT sum(jsonb_path_query_first(doc,p,'{}',false)::int) AS failed FROM json_slots;
+ROLLBACK TO old_paths;
+SELECT sum(jsonb_path_query_first(doc,p)::int) AS recovered FROM json_slots;
+COMMIT;
+SELECT sum(jsonb_path_query_first(doc,p)::int) AS after_commit FROM json_slots;
+DROP TABLE json_slots;
