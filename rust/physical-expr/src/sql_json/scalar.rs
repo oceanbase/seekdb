@@ -15,7 +15,7 @@
 //! Exact integer projections from JSONB. Other scalars and all failed
 //! conversions stay on the normal expression path for SQL diagnostics.
 use super::{Error, EvalContext, JsonVariables, Oid, PhysicalExpr, PhysicalExprKind, ScalarValue};
-use sql_function::JsonTablePath;
+use sql_function::{FirstDocument, JsonTablePath, JsonTableRow};
 use sql_types::postgres::builtins::procedure::{
     INT2_FROM_JSONB, INT4_FROM_JSONB, INT8_FROM_JSONB, JSONB_ARRAY_ELEMENT,
     JSONB_ARRAY_ELEMENT_TEXT, JSONB_OBJECT_FIELD, JSONB_OBJECT_FIELD_TEXT, JSONB_PATH_QUERY_FIRST,
@@ -195,38 +195,30 @@ impl JsonInteger {
                     path
                 }
             };
-            let Some(row) = vars.input(doc, path).first_document(ctx.functions)? else {
-                return Ok(None);
-            };
-            Some(row)
+            match vars.input(doc, path).first_document(ctx.functions)? {
+                FirstDocument::Row(row) => Some(row),
+                FirstDocument::Empty => return Ok(Some(ScalarValue::NULL)),
+                FirstDocument::Evaluate => return Ok(None),
+            }
         } else {
             None
         };
         let raw = match &self.lookup {
             Lookup::Fields(steps) => {
-                let mut node = match item {
-                    Some(row) => row.document(),
-                    None => {
-                        let Some(data) = doc.packed_json(Oid::JSONB) else {
-                            return Ok(None);
-                        };
-                        let Ok(root) = json::postgres::jsonb::Node::root(data) else {
-                            return Ok(None);
-                        };
-                        root
-                    }
+                let Some(mut node) = item.or_else(|| JsonTableRow::root(doc)) else {
+                    return Ok(None);
                 };
                 for step in steps {
                     let next = match step {
                         Step::Field(key) => node.member(key),
-                        Step::Index(index) => node.get(json::postgres::Subscript::Element(*index)),
+                        Step::Index(index) => node.element(*index),
                     };
-                    let Ok(Some(child)) = next else {
+                    let Some(child) = next else {
                         return Ok(None);
                     };
                     node = child;
                 }
-                node.scalar().ok().flatten()
+                node.scalar()
             }
             Lookup::Constant(path) => {
                 ctx.functions.control.check()?;

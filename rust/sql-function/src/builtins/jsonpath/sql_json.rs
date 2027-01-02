@@ -164,6 +164,13 @@ pub struct JsonPathInput<'a> {
     pub(super) passing: &'a [(String, Argument)],
 }
 
+/// Distinguish an empty sequence from a path requiring full evaluation.
+pub enum FirstDocument<'a> {
+    Row(JsonTableRow<'a>),
+    Empty,
+    Evaluate,
+}
+
 impl<'a> JsonPathInput<'a> {
     fn is_null(self) -> bool {
         self.doc.is_null() || self.path.is_null() || self.vars.is_some_and(ScalarValue::is_null)
@@ -195,7 +202,7 @@ impl<'a> JsonPathInput<'a> {
 
     // Mode::Rows also charges its output slot. Both modes validate vars.
     fn projected_scalar(self, ctx: FunctionContext<'_>, overhead: usize) -> Result<Option<&'a str>> {
-        let Some((Projection::Single(node), remaining)) = self.projected(ctx)? else {
+        let Some((Projection::Single(node), remaining, _)) = self.projected(ctx)? else {
             return Ok(None);
         };
         let raw = node.scalar().map_err(invalid)?;
@@ -207,25 +214,35 @@ impl<'a> JsonPathInput<'a> {
 
     /// A downstream lookup may borrow the result of query_first. Charge
     /// the same logical result as first_node even when no copy is made.
-    pub fn first_document(self, ctx: FunctionContext<'_>) -> Result<Option<JsonTableRow<'a>>> {
-        let Some((projection, remaining)) = self.projected(ctx)? else {
-            return Ok(None);
+    pub fn first_document(self, ctx: FunctionContext<'_>) -> Result<FirstDocument<'a>> {
+        let Some((projection, remaining, lax)) = self.projected(ctx)? else {
+            return Ok(FirstDocument::Evaluate);
         };
         let node = match projection {
             Projection::Single(node) => node,
-            Projection::Elements(array) if array.count() != 0 => array.child(0).map_err(invalid)?,
-            _ => return Ok(None),
+            Projection::Elements(array) if array.count() == 0 => return Ok(FirstDocument::Empty),
+            Projection::Elements(array) => array.child(0).map_err(invalid)?,
+            Projection::Filter(array, steps) if lax => {
+                let data = self.doc.packed_json(Oid::JSONB).ok_or(Error::InvalidProgram)?;
+                let code = self.path.packed_json(Oid::JSONPATH).ok_or(Error::InvalidProgram)?;
+                match scan::first_match(array, steps, data, code, ctx)? {
+                    Some(Lookup::Found(node)) => node,
+                    Some(Lookup::Empty) => return Ok(FirstDocument::Empty),
+                    None => return Ok(FirstDocument::Evaluate),
+                }
+            }
+            Projection::Filter(..) => return Ok(FirstDocument::Evaluate),
         };
         if !matches!(node.kind(), "array" | "object") {
-            return Ok(None);
+            return Ok(FirstDocument::Evaluate);
         }
         if node.encoded_len().max(node.text_len().map_err(invalid)?) > remaining {
             return Err(fail(SqlState::OUT_OF_MEMORY, "query memory limit exceeded"));
         }
-        Ok(Some(JsonTableRow { doc: self.doc, node }))
+        Ok(FirstDocument::Row(JsonTableRow { doc: self.doc, node }))
     }
 
-    fn projected(self, ctx: FunctionContext<'_>) -> Result<Option<(Projection<'a, 'a>, usize)>> {
+    fn projected(self, ctx: FunctionContext<'_>) -> Result<Option<(Projection<'a, 'a>, usize, bool)>> {
         let Some(code) = self.path.packed_json(Oid::JSONPATH) else {
             return Ok(None);
         };
@@ -239,7 +256,7 @@ impl<'a> JsonPathInput<'a> {
         let Some(root) = self.projection_root()? else {
             return Ok(None);
         };
-        Ok(walk::project_root(root, path.expr)?.map(|projection| (projection, remaining)))
+        Ok(walk::project_root(root, path.expr)?.map(|projection| (projection, remaining, path.lax)))
     }
 }
 
@@ -528,8 +545,25 @@ pub struct JsonTableRow<'a> {
 }
 
 impl<'d> JsonTableRow<'d> {
-    pub fn document(self) -> Document<'d> {
-        self.node
+    /// Borrow a packed row for a sequence of SQL field accesses.
+    /// A miss delegates scalar wrapping and diagnostics to the caller.
+    pub fn root(doc: &'d ScalarValue) -> Option<Self> {
+        let node = Document::root(doc.packed_json(Oid::JSONB)?).ok()?;
+        Some(Self { doc, node })
+    }
+
+    pub fn member(self, key: &[u8]) -> Option<Self> {
+        let node = self.node.member(key).ok()??;
+        Some(Self { node, ..self })
+    }
+
+    pub fn element(self, index: i64) -> Option<Self> {
+        let node = self.node.get(pg::Subscript::Element(index)).ok()??;
+        Some(Self { node, ..self })
+    }
+
+    pub fn scalar(self) -> Option<&'d str> {
+        self.node.scalar().ok().flatten()
     }
 
     pub fn retain(self) -> Result<JsonTableItem> {
@@ -716,8 +750,7 @@ impl JsonTablePath {
     }
 
     pub fn root_column(&self, doc: &ScalarValue, budget: usize) -> Option<ScalarValue> {
-        let node = Document::root(doc.packed_json(Oid::JSONB)?).ok()?;
-        self.column(JsonTableRow { doc, node }, budget)
+        self.column(JsonTableRow::root(doc)?, budget)
     }
 
     #[inline]

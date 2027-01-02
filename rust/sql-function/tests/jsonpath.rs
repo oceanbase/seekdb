@@ -511,12 +511,41 @@ fn borrowed_first_document_obeys_the_result_budget_and_cancellation() {
 
         let [doc, path, ..] = arguments(r#"[{"n":5},{"n":7}]"#, "$[*]");
         let input = vars.input(&doc, &path);
-        let row = input.first_document(ctx).unwrap().unwrap();
-        assert_eq!(row.document().text().unwrap(), r#"{"n": 5}"#);
+        let sql_function::FirstDocument::Row(row) = input.first_document(ctx).unwrap() else {
+            panic!("expected the first array element");
+        };
+        assert_eq!(row.member(b"n").unwrap().scalar(), Some("5"));
         limit.0.set(true);
         assert!(matches!(
             input.first_document(ctx),
             Err(FunctionError::Interrupted(ExecutionInterruption::Cancelled))
         ));
+    });
+}
+
+#[test]
+fn borrowed_filter_distinguishes_empty_from_unevaluated_items() {
+    use sql_function::{FirstDocument, JsonVariables};
+    with_standalone_context(|ctx| {
+        let vars = JsonVariables::default();
+        let [doc, path, ..] = arguments(r#"[{"n":0},{"n":2},{"n":3}]"#, "$[*]?(@.n>1)");
+        let FirstDocument::Row(row) = vars.input(&doc, &path).first_document(ctx).unwrap() else {
+            panic!("expected the first matching object");
+        };
+        assert_eq!(row.member(b"n").unwrap().scalar(), Some("2"));
+        for data in ["[]", r#"[{"n":0},{"n":1}]"#] {
+            let [doc, _, ..] = arguments(data, "$");
+            assert!(matches!(
+                vars.input(&doc, &path).first_document(ctx),
+                Ok(FirstDocument::Empty)
+            ));
+        }
+        for path in ["$[*]?(@.n>1)", "strict $[*]?(@.n>1)"] {
+            let [doc, path, ..] = arguments(r#"[{"n":[2]},{"n":3}]"#, path);
+            assert!(matches!(
+                vars.input(&doc, &path).first_document(ctx),
+                Ok(FirstDocument::Evaluate)
+            ));
+        }
     });
 }

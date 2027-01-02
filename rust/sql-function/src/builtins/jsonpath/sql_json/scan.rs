@@ -166,6 +166,37 @@ impl Tail {
 // Only a literal comparison against the current item or a short
 // member chain is safe here. An arbitrary predicate could raise an
 // error on a later sibling even after the first match.
+fn first_branch(
+    array: Document<'_>, steps: Steps<'_>, data: &[u8], code: &[u8],
+) -> Result<Option<Branch>> {
+    let branch = Branch::new(array, steps, data, code, None, false)?;
+    if !matches!(
+        branch.tail,
+        Tail::Compare {
+            fields: FilterInput::Current | FilterInput::Fields { .. },
+            ..
+        }
+    ) {
+        return Ok(None);
+    }
+
+    Ok(Some(branch))
+}
+
+pub(super) fn first_match<'a>(
+    array: Document<'a>, steps: Steps<'_>, data: &[u8], code: &[u8], ctx: FunctionContext<'_>,
+) -> Result<Option<Lookup<'a>>> {
+    let Some(mut branch) = first_branch(array, steps, data, code)? else {
+        return Ok(None);
+    };
+    Ok(match branch.next_terminal(array, code, ctx)? {
+        Some(node) => Some(Lookup::Found(node)),
+        None if branch.indices.is_empty() => Some(Lookup::Empty),
+        // A mixed-type prefix needs the ordinary interpreter.
+        None => None,
+    })
+}
+
 pub(in crate::builtins::jsonpath) fn first_filtered<'a>(
     exec: &Execution<'a>,
     array: Document<'a>,
@@ -177,17 +208,9 @@ pub(in crate::builtins::jsonpath) fn first_filtered<'a>(
     if !exec.lax {
         return Ok(None);
     }
-    let mut branch = Branch::new(array, steps, data, code, None, false)?;
-    if !matches!(
-        branch.tail,
-        Tail::Compare {
-            fields: FilterInput::Current | FilterInput::Fields { .. },
-            ..
-        }
-    ) {
+    let Some(mut branch) = first_branch(array, steps, data, code)? else {
         return Ok(None);
-    }
-
+    };
     let mut result = if exists {
         ScalarValue::boolean(false)
     } else {
