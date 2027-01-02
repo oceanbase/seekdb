@@ -1384,6 +1384,199 @@ matched the earlier output, including the pg024 trigger snapshot failure.
 The JSON assertions apply unchanged because the projection preserves
 values and metadata. External pipeline verification remains pending.
 
+### SSTable overflow and first JSONPath matches
+
+At 62d7343748 (r200) the scan can pass the assembled SSTable row to
+the SQL decoder with its existing owner. Temporary microblock views
+still borrow their input. At 0640477c28 (r201) a live structured
+column that spills out of row can use the table's Zstd or Zlib codec.
+This applies to all such columns, including JSONB. The reference keeps
+the object ordinal in the low word and stores the codec and decoded
+length in the high word. A zero high word denotes raw bytes. The
+reader validates lengths and expands selected fields into the row.
+Unselected fields stay unopened.
+
+Only fields of at least 4096 bytes qualify. A frame must save at
+least one eighth of the field and fit within 256 KiB. This bounds
+temporary compressed data per field. Larger frames, opaque values
+and deletion images retain raw storage. No resident cache was added.
+
+The [storage test](../../../rust/storage/tests/blocks.rs) writes
+1 MiB of repeated bytes and 100000 pseudo-random bytes. Logical
+SSTable sizes including the index were 1149198 bytes with compression
+off, 100673 with Zstd and 110766 with Zlib. Each configuration matched
+the input after reopening for both full and projected reads. Disabling
+compression in a mutation failed the size assertion. The
+[recovery test](../../../tests/pgtest/cases/recovery/t/json_storage.test)
+checks 20 MiB of padding across two JSONB columns and ten rows through
+normal restart, committed changes, crash rollback and lateral expansion.
+
+#### Storage measurements
+
+[Raw samples](json-storage-overflow.json) include the baseline
+1a4fac45fe (r197), r200, r201 and PG19 154617c64f. The Release builds,
+machine, loopback connection and PostgreSQL settings match the
+preceding storage comparison. Run the
+[comparison driver](../../../tests/pg_regress/json_stream_compare.py)
+from CPUs 8 through 13 with one psql client per isolated server,
+`--sql-cpu 7` and 64 KiB work_mem. The
+[fixture SQL generator](../../../tests/pg_regress/json_stream_bench.py)
+commits four tables together. Small, large and unused each have eight
+rows. Large includes 1 MiB in the selected JSONB field and unused puts
+it in a separate column. Many has 2048 unpadded rows. The entropy
+group replaces repeated padding with seeded base64 data that exceeds
+the frame limit. Both groups use identical unpadded rows.
+
+For A through D in the order listed above, use fresh instances in
+orders ABDC, BCAD, CDBA, DACB, CDBA, DACB, ABDC, BCAD with
+`--rounds 12 --workloads committed`. Use the first four orders with
+`--rounds 8 --workloads entropy`. Each query gets a warmup and a forward
+and reverse pass each round. All 20480 timed results were checked.
+These measurements exclude setup, writes and compaction.
+
+Elapsed medians and nearest-rank P95 are in ms. Speed is PG elapsed
+divided by candidate elapsed. Changes compare r201 with r197 using
+median elapsed time and SQL thread CPU time from Linux schedstat.
+Wall time includes the psql round trip. The shared host affects tail
+latency.
+
+| Query | r197 | r200 | r201 | PG19 | Speed | Elapsed change | CPU change | Old P95 | New P95 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `committed-small_id` | 0.710 | 0.776 | 0.724 | 0.336 | 46.4% | +2.0% | -5.1% | 4.134 | 3.904 |
+| `committed-small_member` | 1.034 | 1.026 | 0.980 | 0.378 | 38.6% | -5.2% | -2.9% | 2.674 | 2.450 |
+| `committed-small_stored` | 1.016 | 0.972 | 0.994 | 0.387 | 38.9% | -2.2% | -4.4% | 6.686 | 5.269 |
+| `committed-small_constant` | 0.946 | 1.031 | 0.931 | 0.419 | 45.0% | -1.5% | -4.3% | 4.758 | 4.380 |
+| `committed-small_table` | 0.974 | 0.926 | 0.914 | 0.461 | 50.4% | -6.2% | -3.6% | 4.890 | 2.341 |
+| `committed-large_id` | 0.678 | 0.682 | 0.663 | 0.289 | 43.6% | -2.3% | +0.7% | 2.513 | 2.585 |
+| `committed-large_member` | 7.031 | 7.167 | 3.578 | 2.537 | 70.9% | -49.1% | -52.3% | 11.928 | 8.604 |
+| `committed-large_stored` | 6.950 | 7.122 | 3.491 | 2.641 | 75.6% | -49.8% | -52.1% | 13.450 | 11.369 |
+| `committed-large_constant` | 6.829 | 6.976 | 3.385 | 2.582 | 76.3% | -50.4% | -52.3% | 13.500 | 8.648 |
+| `committed-large_table` | 6.678 | 5.974 | 2.516 | 3.178 | 126.3% | -62.3% | -65.8% | 10.540 | 7.548 |
+| `committed-unused_id` | 0.633 | 0.606 | 0.623 | 0.274 | 43.9% | -1.6% | +1.0% | 2.315 | 1.817 |
+| `committed-unused_member` | 0.917 | 0.888 | 0.879 | 0.322 | 36.6% | -4.2% | -2.1% | 2.810 | 2.121 |
+| `committed-unused_stored` | 0.851 | 0.832 | 0.816 | 0.347 | 42.5% | -4.2% | -3.3% | 6.807 | 4.103 |
+| `committed-unused_constant` | 0.804 | 0.790 | 0.811 | 0.313 | 38.6% | +0.8% | -0.4% | 2.070 | 1.690 |
+| `committed-unused_table` | 0.737 | 0.743 | 0.717 | 0.342 | 47.7% | -2.7% | -3.5% | 1.201 | 1.360 |
+| `committed-many_id` | 3.437 | 3.356 | 3.478 | 0.593 | 17.1% | +1.2% | +1.6% | 5.007 | 5.005 |
+| `committed-many_member` | 6.588 | 6.388 | 6.321 | 1.008 | 15.9% | -4.1% | -3.8% | 9.666 | 10.121 |
+| `committed-many_stored` | 7.958 | 8.298 | 8.544 | 1.581 | 18.5% | +7.4% | +5.5% | 11.953 | 15.285 |
+| `committed-many_constant` | 7.689 | 7.852 | 7.852 | 1.499 | 19.1% | +2.1% | +1.4% | 18.740 | 15.917 |
+| `committed-many_table` | 10.776 | 10.905 | 10.981 | 2.539 | 23.1% | +1.9% | -0.3% | 29.510 | 32.177 |
+| `entropy-small_id` | 1.653 | 1.567 | 1.577 | 0.653 | 41.4% | -4.6% | -10.1% | 12.968 | 16.993 |
+| `entropy-small_member` | 1.634 | 1.809 | 1.490 | 0.645 | 43.3% | -8.9% | -15.3% | 16.669 | 11.646 |
+| `entropy-small_stored` | 1.452 | 1.408 | 1.248 | 0.603 | 48.3% | -14.0% | -10.1% | 9.278 | 7.041 |
+| `entropy-small_constant` | 1.323 | 1.232 | 1.335 | 0.498 | 37.3% | +0.8% | +5.4% | 10.731 | 8.858 |
+| `entropy-small_table` | 1.407 | 1.548 | 1.409 | 0.568 | 40.3% | +0.1% | -4.2% | 10.333 | 11.537 |
+| `entropy-large_id` | 0.940 | 1.025 | 0.970 | 0.475 | 49.0% | +3.1% | -3.3% | 12.254 | 11.533 |
+| `entropy-large_member` | 7.673 | 7.640 | 7.494 | 4.162 | 55.5% | -2.3% | -0.3% | 15.258 | 12.149 |
+| `entropy-large_stored` | 7.832 | 7.587 | 8.009 | 4.149 | 51.8% | +2.3% | +0.4% | 17.244 | 20.359 |
+| `entropy-large_constant` | 7.359 | 7.560 | 7.405 | 4.029 | 54.4% | +0.6% | -2.5% | 14.338 | 13.986 |
+| `entropy-large_table` | 7.022 | 6.431 | 6.417 | 4.565 | 71.1% | -8.6% | -13.4% | 12.345 | 10.676 |
+| `entropy-unused_id` | 1.353 | 1.291 | 1.222 | 0.486 | 39.8% | -9.6% | -9.4% | 15.188 | 12.023 |
+| `entropy-unused_member` | 1.424 | 1.485 | 1.283 | 0.580 | 45.2% | -9.9% | -4.7% | 8.566 | 5.077 |
+| `entropy-unused_stored` | 1.157 | 1.258 | 1.163 | 0.436 | 37.5% | +0.6% | -8.1% | 6.276 | 4.288 |
+| `entropy-unused_constant` | 1.429 | 1.293 | 1.411 | 0.492 | 34.9% | -1.3% | -6.7% | 3.729 | 3.166 |
+| `entropy-unused_table` | 1.353 | 1.550 | 1.269 | 0.663 | 52.2% | -6.2% | -1.2% | 3.931 | 6.270 |
+| `entropy-many_id` | 5.288 | 4.828 | 4.880 | 0.861 | 17.6% | -7.7% | -2.5% | 12.970 | 10.884 |
+| `entropy-many_member` | 8.528 | 8.459 | 8.445 | 1.363 | 16.1% | -1.0% | +0.7% | 18.364 | 21.582 |
+| `entropy-many_stored` | 10.377 | 9.835 | 9.456 | 1.926 | 20.4% | -8.9% | -1.5% | 19.308 | 21.637 |
+| `entropy-many_constant` | 7.665 | 7.984 | 7.804 | 1.553 | 19.9% | +1.8% | +2.4% | 18.831 | 19.749 |
+| `entropy-many_table` | 10.918 | 10.832 | 11.403 | 2.711 | 23.8% | +4.4% | +4.8% | 16.627 | 17.774 |
+
+For the selected repeated field, stored path elapsed time fell 49.8%
+and JSON_TABLE elapsed time fell 62.3%. Sharing a row alone increased
+stored path elapsed time by 2.5% in this run. On high-entropy data the
+stored path took 2.3% longer than baseline. It remains below target.
+
+A separate CPU profile ran the large stored path aggregate repeatedly
+on CPU 7, sampling the SQL thread with `perf record -e cpu-clock:u -F 997`.
+The memmove share fell from 39.45% to 18.15% to 1.37% in samples of
+1906, 1570 and 2631 events respectively. At r201 memset accounted for
+41.16%. These profiles sampled part of each loop. In 6812 samples of
+the 2048-row stored path, memmove accounted for 5.77% and work was
+spread across selection, decoding and expression evaluation. Even
+the integer-only aggregate was below 20% of PG speed. General plan
+caching and expression compilation are separate work.
+
+#### First item and existence
+
+A successful root member chain or a terminal wildcard over a real
+array can provide the first item directly. At d48ebabcf7 (r202) these
+calls use the SQL/JSON projection after checking the input variables.
+A missing key, implicit array expansion or a step after the wildcard
+can still require the full visitor. For example, strict mode must see
+the missing second key in `strict $[*].n` on `[{"n":1},{}]`.
+
+At b314297f79 (r203) a lax filter comparing the current item or up to
+two member accesses to a literal could stop after a match. This made
+early hits cheap but left the full per-item visitor cost for misses.
+At 68b04b2d81 (r204) first and existence calls use the same terminal
+comparison loop as the resumable SQL/JSON scan. A mixed type or array
+resumes interpretation at the current child. If that child produces
+no match the scan continues at the next sibling. The branch lives on
+the stack. Strict filters, variable references, methods, long chains
+and more complex predicates retain the existing visitor.
+
+[First-match samples](json-first-match.json) use the same settings and
+metrics as the storage tests with `--rounds 8 --workloads first`. For
+the final run assign A through D to r201, r203, r204 and PG19. Use the
+eight orders from the committed run. Each query has 128 checked
+measurements per server, 4096 total. Elapsed and CPU changes compare
+r204 with r201. The single transaction holds a 100000-element array
+and 2048 separate small documents. Filtered matches item four, late
+matches the final item, and absent scans the entire array. Stored and
+constant query a two-key path on each of the 2048 rows.
+
+| Query | r201 | r203 | r204 | PG19 | Speed | Elapsed change | CPU change | Old P95 | New P95 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `first-length` | 0.844 | 0.783 | 0.767 | 1.360 | 177.3% | -9.1% | -7.3% | 1.894 | 1.660 |
+| `first-wildcard` | 7.357 | 1.399 | 1.238 | 3.062 | 247.4% | -83.2% | -85.1% | 13.403 | 1.709 |
+| `first-exists` | 7.327 | 1.423 | 1.303 | 3.230 | 247.8% | -82.2% | -85.0% | 11.981 | 2.084 |
+| `first-filtered` | 23.264 | 1.448 | 1.296 | 13.087 | 1009.6% | -94.4% | -95.6% | 36.774 | 2.448 |
+| `first-late` | 22.317 | 22.529 | 10.611 | 12.260 | 115.5% | -52.5% | -52.6% | 33.935 | 16.332 |
+| `first-absent` | 20.610 | 21.704 | 10.024 | 11.320 | 112.9% | -51.4% | -51.9% | 31.469 | 20.148 |
+| `first-stored` | 6.883 | 6.148 | 6.115 | 1.588 | 26.0% | -11.1% | -12.7% | 10.007 | 11.231 |
+| `first-constant` | 6.906 | 6.179 | 6.142 | 1.546 | 25.2% | -11.1% | -10.3% | 11.434 | 10.370 |
+
+The last-item hit and the miss now take about half their original
+time in this workload. The early hit only needs four comparisons.
+The two multirow queries improved 11.1% but remain at about a quarter
+of PG speed. These transaction-local scans and the committed storage
+workload use different paths and fixtures. Neither measures concurrency
+or write throughput.
+
+The sample file also includes the two earlier three-server trials.
+For r201, candidate and PG19 use ABC, BCA, CAB, CBA, BAC, ACB.
+The r202 run used 16 rounds with the six original queries at 9b45aebe4e.
+The r203 run used eight rounds with all eight queries at 09112870d9.
+The earlier r203 late hit was 9.0% slower than r201. Repeating both
+builds alongside r204 gave a 1.0% difference.
+
+#### Verification
+
+The [stream case](../../../tests/pgtest/cases/dml/t/jsonpath_stream.test)
+pins first and existence results, JSON null versus an empty sequence,
+timezone variants, mixed siblings, nested arrays and failures after a
+match. Removing the terminal wildcard guard lost a variable error.
+Skipping nested arrays on fallback also failed the case. Restoring the
+guards passed. With seed 20270105, 1024 mixed arrays exercised all six
+comparison operators with zero to three object keys before the array
+and on the filter operand. Both first-item and existence variants
+matched PG19 on all 2048 statements.
+
+The final Release build passed the nine adapted JSON cases, the
+115-case CI schedule, pgtest selections of 7, 169 and 106 cases, the
+480-query matrix, 3084 differential statements, 1477 numeric casts,
+288 slot checks and the cancellation and rollback checks. Storage
+and engine tests passed 139 cases. JSON and executor tests passed 27.
+Architecture checks passed. Clippy completed with existing warnings.
+
+The 26 local Linux seekdb_test JSON cases still apply because these
+changes preserve results, diagnostics and metadata. All 26 passed.
+The broader selection matched the baseline with 30 of 31 passing.
+The remaining pg024 trigger statement snapshot failure and external
+pipeline verification are pending.
+
 ### SQL/JSON response handling
 
 The [format tests](../../../tests/pgtest/cases/dml/t/sql_json_format.test)
