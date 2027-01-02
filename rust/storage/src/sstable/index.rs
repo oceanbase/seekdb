@@ -174,20 +174,16 @@ fn encode<'a>(entries: impl Iterator<Item = (&'a [u8], BlockObjectRef, u64, u64)
 }
 
 fn decode(data: &[u8], mut visit: impl FnMut(&[u8], BlockObjectRef, u64, u64) -> Result<()>) -> Result<()> {
-    let index = FlatBlock::new(data)?;
-    if index.row_count() == 0 || index.column_count() != INDEX_COLUMNS {
-        return Err(INVALID.into());
-    }
-    for i in 0..index.row_count() {
-        let [key, index, generation, length, high, single] = index.cells(i)?;
+    FlatBlock::read_index::<INDEX_COLUMNS, _>(data, |cells| -> Result<()> {
+        let [key, index, generation, length, high, single] = cells;
         let key = key.bytes()?;
         if key.is_empty() {
             return Err(INVALID.into());
         }
         let first = BlockId::new(index.as_u64()?, generation.as_u64()?)?;
         let length = NonZeroU64::new(length.as_u64()?).ok_or(INVALID)?;
-        visit(key, BlockObjectRef { first, length }, high.as_u64()?, single.as_u64()?)?;
-    }
+        visit(key, BlockObjectRef { first, length }, high.as_u64()?, single.as_u64()?)
+    })?;
     Ok(())
 }
 
@@ -514,12 +510,7 @@ impl Index {
             return Ok(Self::small(recover_page(file, root, None, seen)?));
         }
         let mut leaves: Vec<Leaf> = Vec::new();
-        let root = FlatBlock::new(root)?;
-        if root.row_count() == 0 || root.column_count() != 8 {
-            return Err(INVALID.into());
-        }
-        for i in 0..root.row_count() {
-            let cells = root.cells::<8>(i)?;
+        FlatBlock::read_index::<8, _>(root, |cells| -> Result<()> {
             let key = cells[0].bytes()?;
             let num = |c: usize| cells[c].as_u64();
             let first = BlockId::new(num(1)?, num(2)?)?;
@@ -553,7 +544,7 @@ impl Index {
                     cached: Arc::default(),
                     reservations: Mutex::new(None),
                 });
-                continue;
+                return Ok(());
             }
             let page = recover_page(
                 file,
@@ -569,7 +560,8 @@ impl Index {
                 return Err(INVALID.into());
             }
             leaves.push(leaf);
-        }
+            Ok(())
+        })?;
         Ok(Self::paged(leaves))
     }
 }

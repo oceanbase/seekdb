@@ -211,14 +211,10 @@ pub(crate) fn directory<'a>(
     if offset.checked_add(suffix.len()) != Some(total) {
         return Err(Error::InvalidData);
     }
-    let index = FlatBlock::new(&suffix[..suffix.len() - FOOTER_SIZE])?;
-    if index.row_count() == 0 || index.column_count() != INDEX_COLUMNS {
-        return Err(Error::InvalidData);
-    }
     let mut prior_key: &[u8] = &[];
     let mut end = 0;
-    for row in 0..index.row_count() {
-        let [key, start, length, checksum, filter] = index.cells(row)?;
+    let index = FlatBlock::read_index::<INDEX_COLUMNS, Error>(&suffix[..suffix.len() - FOOTER_SIZE], |cells| {
+        let [key, start, length, checksum, filter] = cells;
         let key = checked_key(key)?;
         let extent = span(start, length, checksum)?;
         let next = extent
@@ -231,7 +227,8 @@ pub(crate) fn directory<'a>(
         prior_key = key;
         end = next;
         visit(key, extent, filter.bytes()?);
-    }
+        Ok(())
+    })?;
     if end as usize != offset {
         return Err(Error::InvalidData);
     }

@@ -178,7 +178,8 @@ pub(super) fn read(item: &Entry<'_>, lo: &[u8], probe: Probe<'_>) -> Result<Read
     let Some(suffix) = reader.read_suffix()? else {
         return Ok(Read::Whole);
     };
-    let mut keys = Vec::new();
+    // The checked suffix bounds all key and filter bytes in this directory.
+    let mut keys = Vec::with_capacity(suffix.len());
     let mut children = Vec::new();
     macro_block::directory(
         &suffix,
