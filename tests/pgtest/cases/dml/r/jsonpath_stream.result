@@ -119,3 +119,16 @@ nested	unwrapped
 {"a": {"n": [3]}}	t
 first_null	found
 null	t
+i	matches	missing
+1	[{"n": 1.00}, {"n": 1.0}, {"n": 1.00}]	f
+2	[{"n": 2}, {"n": [3]}, {"n": 2}]	f
+3	[1.0, 1, 1.00]	f
+4	["a", "a"]	f
+5	[false, false]	f
+6	[]	t
+7	[null, 1, null]	f
+i	member	nested
+1	1.00	1.00
+2	2	2
+obj	arr
+{"a": true, "n": 42, "x": null}	[true, -9, "雪", null]

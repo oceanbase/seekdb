@@ -93,3 +93,21 @@ SELECT jsonb_path_query_first_tz('[1,2,null]', '$[*]?(@ == null)') AS first_null
        jsonb_path_exists('[1,2,null]', '$[*]?(@ == null)') AS found;
 --error 42704
 SELECT jsonb_path_exists('[1,2]', 'strict $[*]?(@ == 1 || @ == $missing)');
+CREATE TABLE path_selection(i int, doc jsonb, path jsonpath);
+INSERT INTO path_selection VALUES
+    (1, '[{"n":1.00},{"n":0},{"n":1.0},{"n":1.00}]', '$[*]?(@.n >= 1)'),
+    (2, '[{"n":2},{"n":-1},{},{"n":[3]},{"n":2}]', '$[*]?(@.n >= 1)'),
+    (3, '[1.0,1e0,1.00,0,-0.000]', '$[*]?(@ == 1)'),
+    (4, '["a","b","a","雪"]', '$[*]?(@ == "\u0061")'),
+    (5, '[false,true,false,null]', '$[*]?(@ == false)'),
+    (6, '[1,2,3]', '$[*]?(@ > 5)'),
+    (7, '[null,1,null]', 'strict $[*]');
+SELECT i, jsonb_path_query_array(doc,path) AS matches,
+       jsonb_path_query_first(doc,path) IS NULL AS missing
+FROM path_selection ORDER BY i;
+SELECT i, jsonb_path_query_array(doc,path)->0->>'n' AS member,
+       jsonb_path_query_first(jsonb_path_query_first(doc,path),'$.n') AS nested
+FROM path_selection WHERE i<=2 ORDER BY i;
+SELECT jsonb_build_object('n', -1, 'a', true, 'n', 42, 'x', NULL) AS obj,
+       jsonb_build_array(true, -9, '雪'::text, NULL) AS arr;
+DROP TABLE path_selection;
