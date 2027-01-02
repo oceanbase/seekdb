@@ -94,7 +94,7 @@ impl Encoder {
 
     pub fn finish_image(mut self, generation: u32) -> Option<Vec<u8>> {
         self.push(crate::Layout::GENERATION, Some(&generation.to_le_bytes()))?;
-        Some(self.finish())
+        crate::directory::finish(self.finish())
     }
 
     pub fn finish(mut self) -> Vec<u8> {
@@ -106,18 +106,18 @@ impl Encoder {
 /// Encode a row directly into an exactly sized destination. The caller can
 /// fill large fields from storage without first materializing their contents.
 pub struct ImageWriter<'a> {
-    header: &'a mut [u8],
-    remaining: &'a mut [u8],
+    output: &'a mut [u8],
+    position: usize,
     fields: FieldOrder,
 }
 
 impl<'a> ImageWriter<'a> {
     #[inline]
     pub fn new(bytes: &'a mut [u8]) -> Option<Self> {
-        let (header, remaining) = bytes.split_at_mut_checked(8)?;
+        bytes.get(..8)?;
         Some(Self {
-            header,
-            remaining,
+            output: bytes,
+            position: 8,
             fields: FieldOrder::default(),
         })
     }
@@ -126,12 +126,9 @@ impl<'a> ImageWriter<'a> {
     #[inline]
     pub fn field(&mut self, id: u32, length: Option<usize>) -> Option<&mut [u8]> {
         let size = 8usize.checked_add(length.unwrap_or_default())?;
-        if size > self.remaining.len() {
-            return None;
-        }
+        let field = self.output[self.position..].get_mut(..size)?;
         let header = self.fields.next(id, length)?;
-        let (field, rest) = std::mem::take(&mut self.remaining).split_at_mut(size);
-        self.remaining = rest;
+        self.position += size;
         field[..8].copy_from_slice(&header);
         Some(&mut field[8..])
     }
@@ -146,11 +143,8 @@ impl<'a> ImageWriter<'a> {
     #[inline]
     pub fn finish_image(mut self, generation: u32) -> Option<()> {
         self.push(crate::Layout::GENERATION, Some(&generation.to_le_bytes()))?;
-        if !self.remaining.is_empty() {
-            return None;
-        }
-        self.fields.finish(self.header);
-        Some(())
+        self.fields.finish(self.output);
+        crate::directory::write(self.output, self.position)
     }
 }
 

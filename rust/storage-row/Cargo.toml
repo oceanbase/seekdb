@@ -5,6 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
+checksum = { workspace = true }
 smallvec = { workspace = true }
 error = { workspace = true }
 

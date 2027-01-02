@@ -91,3 +91,146 @@ fn sparse_reads_resolve_schema_history_in_physical_order() {
         );
     }
 }
+
+#[test]
+fn resident_projection_tracks_variable_fields_and_generation_across_groups() {
+    use std::sync::Arc;
+    use storage_row::{ImageWriter, RowView};
+
+    for width in [13, 14, 15, 16, 17, 29, 30, 31, 32, 33, 65, 257] {
+        let column = |id| Column {
+            id,
+            storage_type: StorageType::Bytes,
+            nullable: id != 1,
+            added: 0,
+            dropped: None,
+            missing: None,
+        };
+        let mut columns = vec![column(1)];
+        let mut encoded = Encoder::with_capacity(64);
+        let mut cells = Vec::new();
+        for i in 1..=width {
+            let id = 2 * i + 1;
+            columns.push(Column {
+                dropped: (i == 4).then_some(2),
+                ..column(id)
+            });
+            let value = match i % 11 {
+                0 => None,
+                1 => Some(Vec::new()),
+                _ => Some(vec![i as u8; (i % 19) as usize + 1]),
+            };
+            cells.push((id, value));
+        }
+        columns.push(Column {
+            added: 2,
+            missing: Some(b"old".to_vec()),
+            ..column(1001)
+        });
+        let layout = Layout::new(2, columns).unwrap();
+        for (id, value) in &cells {
+            encoded.push(*id, value.as_deref()).unwrap();
+        }
+        encoded
+            .push(Layout::WRITER_XID, Some(&123u32.to_le_bytes()))
+            .unwrap();
+        let original: Arc<[u8]> = encoded.finish_image(1).unwrap().into();
+        let mut delta = Encoder::with_capacity(128);
+        for i in [0, width as usize / 2, width as usize - 1] {
+            cells[i].1 = Some(vec![b'z'; 213 + i]);
+            delta.push(cells[i].0, cells[i].1.as_deref()).unwrap();
+        }
+        let delta = delta.finish();
+        let merged: Arc<[u8]> = storage_row::merge(&original, &delta).unwrap().into();
+        assert_eq!(&*merged, storage_row::overlay(&original, &delta).unwrap());
+        let mut rebuilt = vec![0; merged.len()];
+        let mut writer = ImageWriter::new(&mut rebuilt).unwrap();
+        for (id, value) in &cells {
+            writer.push(*id, value.as_deref()).unwrap();
+        }
+        writer
+            .push(Layout::WRITER_XID, Some(&123u32.to_le_bytes()))
+            .unwrap();
+        writer.finish_image(1).unwrap();
+        assert_eq!(rebuilt, &*merged);
+        let mut ids = vec![1001, Layout::WRITER_XID, Layout::GENERATION];
+        for (id, value) in cells.iter().filter(|(id, _)| *id != 9) {
+            let mut actual = Vec::new();
+            let xid = layout.visit_with_writer(
+                RowView::Unprojected(&merged).into(),
+                Some(&[*id, 1001, Layout::WRITER_XID]),
+                |key, data| {
+                    actual.push((key, data));
+                    Some(())
+                },
+            );
+            assert_eq!(xid, Some(Some(123)));
+            assert_eq!(actual, [(*id, value.as_deref()), (1001, Some(&b"old"[..]))]);
+            if id % 3 != 0 {
+                ids.push(*id);
+            }
+        }
+        ids.sort_unstable();
+        let projected =
+            storage_row::project(&merged, std::iter::empty(), &ids, merged.len()).unwrap();
+        let read = |view| {
+            let mut actual = Vec::new();
+            let xid = layout.visit_with_writer(view, Some(&ids), |id, v| {
+                actual.push((id, v.map(<[u8]>::to_vec)));
+                Some(())
+            });
+            assert_eq!(xid, Some(Some(123)));
+            actual
+        };
+        assert_eq!(
+            read(RowView::Unprojected(&merged).into()),
+            read(RowView::Borrowed(&projected).into())
+        );
+    }
+}
+
+#[test]
+fn corrupt_directory_never_supplies_a_projected_value() {
+    use std::sync::Arc;
+    use storage_row::{Fields, RowView};
+    let columns = (1..=66)
+        .map(|id| Column {
+            id,
+            storage_type: StorageType::Bytes,
+            nullable: false,
+            added: 0,
+            dropped: None,
+            missing: None,
+        })
+        .collect();
+    let layout = Layout::new(0, columns).unwrap();
+    let mut image = Encoder::with_capacity(1024);
+    for id in 2u32..=66 {
+        image.push(id, Some(&id.to_be_bytes())).unwrap();
+    }
+    let image = image.finish_image(0).unwrap();
+    let plain = storage_row::IMAGE_HEADER_BYTES + 65 * 12;
+    assert!(image.len() > plain);
+    for byte in plain..image.len() {
+        let mut bad = image.clone();
+        bad[byte] ^= 1;
+        let bad: Arc<[u8]> = bad.into();
+        let mut out = Vec::new();
+        assert!(layout
+            .visit_with_writer(RowView::Unprojected(&bad).into(), Some(&[66]), |_, v| {
+                out.push(v);
+                Some(())
+            })
+            .is_none());
+        assert!(out.is_empty());
+        assert!(!storage_row::valid_delta(&bad));
+    }
+    for end in 0..image.len() {
+        assert!(!storage_row::valid_delta(&image[..end]));
+    }
+    assert!(Fields::new(&image).is_some());
+    assert_eq!(
+        storage_row::image_size(storage_row::MAX_ROW_BYTES, 66),
+        storage_row::MAX_ROW_BYTES
+    );
+}

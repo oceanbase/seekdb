@@ -410,10 +410,10 @@ fn visible_delta<'a>(
             base = DeltaBase::new(version, row.sequence);
             row.data.fill_projection(&mut projected).ok_or(Error::InvalidBatch)?;
             if row.data.delta().is_none() || projected.is_complete() {
-                return Ok((projected.encode(), None));
+                return Ok((projected.encode().ok_or(Error::InvalidBatch)?, None));
             }
         }
-        return Ok((projected.encode(), Some(base)));
+        return Ok((projected.encode().ok_or(Error::InvalidBatch)?, Some(base)));
     }
     let delta = row.data.delta().ok_or(Error::InvalidBatch)?;
     let data = fold_delta(delta, older.map(|(row, version)| {

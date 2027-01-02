@@ -13,6 +13,8 @@
 // limitations under the License.
 
 //! Borrowed access and transformations for rows ordered by physical column ID.
+mod directory;
+pub use directory::image_size;
 mod encode;
 mod fault;
 pub use fault::catalog_step;
@@ -62,14 +64,20 @@ pub struct Fields<'a> {
     bytes: &'a [u8],
     remaining: u32,
     previous: u32,
+    directory: &'a [u8],
 }
 
 impl<'a> Fields<'a> {
     pub fn new(row: &'a [u8]) -> Option<Self> {
         let (header, bytes) = row.split_at_checked(HEADER)?;
         let remaining = u32::from_be_bytes(header[4..].try_into().ok()?);
-        (header[..4] == FORMAT && remaining as usize <= bytes.len() / HEADER)
-            .then_some(Self { bytes, remaining, previous: 0 })
+        let (bytes, directory) = if header[..4] == FORMAT {
+            (bytes, &[][..])
+        } else {
+            directory::split(header, bytes, remaining)?
+        };
+        (remaining as usize <= bytes.len() / HEADER)
+            .then_some(Self { bytes, remaining, previous: 0, directory })
     }
 
     /// Read the encoded field, including its header. Outer None signals malformed input.
@@ -77,6 +85,9 @@ impl<'a> Fields<'a> {
     pub fn next_encoded_field(&mut self) -> Option<Option<(u32, &'a [u8])>> {
         if self.remaining == 0 {
             return self.bytes.is_empty().then_some(None);
+        }
+        if !self.directory.is_empty() {
+            self.check_boundary()?;
         }
         let header = self.bytes.get(..HEADER)?;
         let id = u32::from_be_bytes(header[..4].try_into().ok()?);
@@ -131,8 +142,9 @@ pub fn valid_update(before: &[u8], delta: &[u8]) -> bool {
 pub fn merge(before: &[u8], delta: &[u8]) -> Option<Vec<u8>> {
     let mut row = Vec::with_capacity(before.len());
     row.extend_from_slice(before.get(..HEADER)?);
+    row[..4].copy_from_slice(&FORMAT);
     visit_update(before, delta, |field| row.extend_from_slice(field))?;
-    Some(row)
+    directory::finish(row)
 }
 
 /// Combine projected column images. For an overlapping column, use the
@@ -143,7 +155,8 @@ pub fn overlay(base: &[u8], updates: &[u8]) -> Option<Vec<u8>> {
     let mut left = older.next_encoded_field()?;
     let mut right = newer.next_encoded_field()?;
     let mut row = Vec::with_capacity(base.len().max(updates.len()));
-    row.extend_from_slice(base.get(..8)?);
+    row.extend_from_slice(&FORMAT);
+    row.extend_from_slice(&0u32.to_be_bytes());
     let mut count = 0_u32;
     while left.is_some() || right.is_some() {
         let field = match (left, right) {
@@ -168,7 +181,7 @@ pub fn overlay(base: &[u8], updates: &[u8]) -> Option<Vec<u8>> {
         count = count.checked_add(1)?;
     }
     row[4..8].copy_from_slice(&count.to_be_bytes());
-    Some(row)
+    directory::finish(row)
 }
 
 /// Fill sorted, unique column IDs from newest to oldest in one snapshot.
@@ -206,7 +219,7 @@ impl<'a> ProjectedRow<'a> {
         Some(())
     }
 
-    pub fn encode(self) -> Vec<u8> {
+    pub fn encode(self) -> Option<Vec<u8>> {
         let count = (self.columns.len() - self.remaining) as u32;
         let values = self.values.into_iter().flatten();
         let mut row = Vec::with_capacity(8 + values.clone().map(<[u8]>::len).sum::<usize>());
@@ -215,7 +228,7 @@ impl<'a> ProjectedRow<'a> {
         for field in values {
             row.extend_from_slice(field);
         }
-        row
+        directory::finish(row)
     }
 }
 
@@ -233,7 +246,7 @@ pub fn project<'a>(
             row.fill(id, field);
         }
         row.fill_row(base_row)?;
-        return Some(row.encode());
+        return row.encode();
     }
     let mut base = Fields::new(base_row)?;
     let mut row = Vec::with_capacity(materialized_bytes);
@@ -248,7 +261,7 @@ pub fn project<'a>(
         count += 1;
     }
     row[4..8].copy_from_slice(&count.to_be_bytes());
-    Some(row)
+    directory::finish(row)
 }
 
 /// Maximum encoded row size supported by the storage format.

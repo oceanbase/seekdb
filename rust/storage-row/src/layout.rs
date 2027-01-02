@@ -70,6 +70,13 @@ pub struct Layout {
     columns: Box<[Column]>,
 }
 
+enum ImageRead {
+    Complete,
+    Projected,
+    // A pinned complete image may carry a validated directory.
+    Resident,
+}
+
 impl Layout {
     // Written with each base row and column delta. The newest writer wins
     // independently of the schema generation inherited from the base.
@@ -178,7 +185,7 @@ impl Layout {
         selection: Selection<'_>,
         emit: impl FnMut(u32, Option<&'a [u8]>) -> Option<()>,
     ) -> Option<()> {
-        self.visit_image(row, selection, false, emit).map(drop)
+        self.visit_image(row, selection, ImageRead::Complete, emit).map(drop)
     }
 
     /// Visit an image where unselected fields were omitted by the reader.
@@ -186,7 +193,7 @@ impl Layout {
         &'a self, row: &'a [u8], ids: &[u32],
         emit: impl FnMut(u32, Option<&'a [u8]>) -> Option<()>,
     ) -> Option<()> {
-        self.visit_image(row, Selection::Only(ids), true, emit).map(drop)
+        self.visit_image(row, Selection::Only(ids), ImageRead::Projected, emit).map(drop)
     }
 
     /// Decode the stored columns and the originating transaction, if selected.
@@ -198,12 +205,16 @@ impl Layout {
         let selection = selected.map_or(Selection::All, Selection::Only);
         let writer = match row {
             RowInput::Image(view) => {
-                let projected = selected.is_some() && !matches!(view, RowView::Unprojected(_));
-                self.visit_image(view.bytes(), selection, projected, emit)?
+                let mode = match (selected, view) {
+                    (None, _) => ImageRead::Complete,
+                    (Some(_), RowView::Unprojected(_)) => ImageRead::Resident,
+                    (Some(_), _) => ImageRead::Projected,
+                };
+                self.visit_image(view.bytes(), selection, mode, emit)?
             }
             RowInput::Columns { generation, writer, fields } => {
                 let mut fields = fields.iter().copied();
-                self.visit_columns(generation, selection, selected.is_some(), || fields.next(), emit)?;
+                self.visit_columns(generation, selection, selected.is_some(), |_| fields.next(), emit)?;
                 if fields.next().is_some() { return None; }
                 writer
             }
@@ -212,7 +223,7 @@ impl Layout {
     }
 
     fn visit_image<'a>(
-        &'a self, row: &'a [u8], selection: Selection<'_>, projected: bool,
+        &'a self, row: &'a [u8], selection: Selection<'_>, mode: ImageRead,
         emit: impl FnMut(u32, Option<&'a [u8]>) -> Option<()>,
     ) -> Option<Option<u32>> {
         let mut fields = Fields::new(row)?;
@@ -220,10 +231,16 @@ impl Layout {
             0
         } else {
             // Every complete image carries a fixed-width generation trailer.
-            u32::from_le_bytes(*row.last_chunk()?)
+            fields.generation()?
         };
-        self.visit_columns(generation, selection, projected, || fields.next_value().flatten(), emit)?;
-        let mut trailer = fields.next_value()??;
+        let mut trailer = if matches!(mode, ImageRead::Resident) && !fields.directory.is_empty() {
+            self.visit_columns(generation, selection, true, |id| fields.advance_to(id), emit)?;
+            fields.advance_to(Self::WRITER_XID)?
+        } else {
+            self.visit_columns(generation, selection, matches!(mode, ImageRead::Projected),
+                |_| fields.next_value().flatten(), emit)?;
+            fields.next_value()??
+        };
         let writer = if trailer.0 == Self::WRITER_XID {
             let xid = match trailer.1 {
                 Some(bytes) => Some(u32::from_le_bytes(bytes.try_into().ok()?)),
@@ -246,7 +263,7 @@ impl Layout {
     #[inline]
     fn visit_columns<'a>(
         &'a self, generation: u32, selection: Selection<'_>, projected: bool,
-        mut next: impl FnMut() -> Option<(u32, Option<&'a [u8]>)>,
+        mut next: impl FnMut(u32) -> Option<(u32, Option<&'a [u8]>)>,
         mut emit: impl FnMut(u32, Option<&'a [u8]>) -> Option<()>,
     ) -> Option<()> {
         if generation > self.generation {
@@ -254,7 +271,7 @@ impl Layout {
         }
         let mut visit = |c: &'a Column, selected: bool| {
             let value = if c.present(generation) {
-                let (id, value) = next()?;
+                let (id, value) = next(c.id)?;
                 if id != c.id || !c.accepts(value) {
                     return None;
                 }

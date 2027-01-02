@@ -162,11 +162,11 @@ impl<'a> RowWriter<'a> {
         let mut header_len = 1;
         let mut values = smallvec::SmallVec::<[_; 1]>::with_capacity(count - 2);
         if let (0, Some(layout)) = (tag, layout.as_ref()) {
-            let generation = u32::from_le_bytes(*payload.last_chunk().ok_or(InvalidData)?);
+            let mut fields = Fields::new(payload).ok_or(InvalidData)?;
+            let generation = fields.generation().ok_or(InvalidData)?;
             if generation > layout.generation() { return Err(InvalidData.into()); }
             header[1..5].copy_from_slice(&generation.to_le_bytes());
             header_len = 5;
-            let mut fields = Fields::new(payload).ok_or(InvalidData)?;
             for col in &layout.columns()[1..] {
                 values.push(if col.present(generation) {
                     let (id, value) = fields.next_value().flatten().ok_or(InvalidData)?;
@@ -387,6 +387,8 @@ impl StoredValue {
                         .and_then(|n| n.checked_add(length)).ok_or(InvalidData)?;
                     if size > super::MAX_STORED_VALUE_BYTES { return Err(InvalidData.into()); }
                 }
+                let count = fields.len() + usize::from(writer.is_some()) + 1;
+                let size = storage_row::image_size(size, count);
                 let mut image: Arc<[u8]> = std::iter::repeat_n(0, size).collect();
                 let output = Arc::get_mut(&mut image).ok_or(InvalidData)?;
                 let mut row = ImageWriter::new(output).ok_or(InvalidData)?;
