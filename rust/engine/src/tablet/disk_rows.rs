@@ -72,27 +72,31 @@ impl TabletView {
     pub(super) fn point_row(
         &self, key: &[u8], upper: u64, include_values: bool, columns: Option<Arc<[u32]>>,
     ) -> Result<Option<PhysicalRow>, Error> {
-        if self.tables.iter().any(|table| table.needs_sequence_merge()) {
+        if self.tables.iter().any(|table| table.has_pending()) {
             let range = super::point_range(self.tablet, key, upper);
             return self.project_disk_rows(range, false, None, VersionSelection::All, include_values, columns)
                 .next().transpose();
         }
         // New flushes are appended. Probe them first, but use only the
         // table's version bound to skip reads. A tombstone also shadows
-        // older values. On ties keep the first table in manifest order.
+        // older values. On equal ranks keep the first table in manifest order.
         let projection = projection(include_values, columns);
         let (lo, end) = storage::sstable::row_point_bounds(self.tablet, key, upper);
-        let mut best: Option<PhysicalRow> = None;
+        let mut best = None;
+        let mut order = (0, 0);
         for table in self.tables.iter().rev() {
-            if best.as_ref().is_some_and(|row| table.all_versions_before(row.version)) {
+            if table.all_versions_before(order.0) {
                 continue;
             }
-            let row = table.first_from(&lo, Bound::Excluded(&end), &projection).map_err(Error::sstable)?;
-            if let Some(row) = row.filter(|row| best.as_ref().is_none_or(|prior| row.version >= prior.version)) {
+            let Some(row) = table.first_version_from(&lo, Bound::Excluded(&end), &projection)
+                .map_err(Error::sstable)? else { continue };
+            let candidate = row.version.committed_order().ok_or(Error::Corrupt)?;
+            if candidate >= order {
+                order = candidate;
                 best = Some(row);
             }
         }
-        Ok(best)
+        best.map(PhysicalRow::committed).transpose().map_err(Error::sstable)
     }
 
     pub(crate) fn disk_rows(&self, range: crate::kv::Range, reverse: bool) -> Rows {
@@ -109,7 +113,13 @@ impl TabletView {
         columns: Option<Arc<[u32]>>,
     ) -> Rows {
         let projection = projection(include_values, columns);
-        if self.tables.iter().any(|table| table.needs_sequence_merge()) {
+        let snapshot = matches!(versions, VersionSelection::Snapshot(_));
+        // Snapshot reads need just the highest (commit, statement) for a key.
+        // History and delta reads may also need the preceding statement.
+        let needs_merge = self.tables.iter().any(|table| {
+            if snapshot { table.has_pending() } else { table.needs_sequence_merge() }
+        });
+        if needs_merge {
             let mut raw = range.clone();
             if let Bound::Included(start) | Bound::Excluded(start) = &range.start {
                 if let Ok((key, _)) = super::decode_key(start) {
@@ -166,7 +176,7 @@ impl TabletView {
                 .collect(),
             reverse,
             scratch: RowScratch::default(),
-            snapshot: matches!(versions, VersionSelection::Snapshot(_)),
+            snapshot,
         })
     }
 }
@@ -207,36 +217,33 @@ impl CommittedRows {
 
     #[inline]
     pub(super) fn next_batch(&mut self) -> Result<Option<(storage::sstable::RowBatch<'_>, u64)>, Error> {
-        let mut selected: Option<(storage::sstable::RowBatch<'_>, u64)> = None;
+        let mut selected: Option<(storage::sstable::RowBatch<'_>, (u64, u64))> = None;
         for stream in &mut self.streams {
             let mut batch = stream.batch(&mut self.scratch).map_err(Error::sstable)?;
-            let Some((key, version)) = batch.head() else { continue };
-            let version = match version {
-                FrozenRowVersion::Committed { version } | FrozenRowVersion::Resolved { version, .. } => version,
-                _ => return Err(Error::Corrupt),
-            };
+            let Some((key, stamp)) = batch.head() else { continue };
+            let rank = stamp.committed_order().ok_or(Error::Corrupt)?;
             if let Some((prior, previous)) = &mut selected {
                 let other = prior.head().unwrap().0;
                 let order = key.cmp(other);
                 if self.snapshot && order.is_eq() {
                     // Both versions passed the same snapshot window. Drop the
                     // older head before either stream fetches its overflow data.
-                    if version <= *previous {
+                    if rank <= *previous {
                         batch.discard();
                         continue;
                     }
                     prior.discard();
                 } else {
-                    let order = order.then_with(|| (*previous).cmp(&version));
+                    let order = order.then_with(|| previous.0.cmp(&rank.0));
                     let order = if self.reverse { order.reverse() } else { order };
                     if !order.is_lt() {
                         continue;
                     }
                 }
             }
-            selected = Some((batch, version));
+            selected = Some((batch, rank));
         }
-        Ok(selected)
+        Ok(selected.map(|(batch, (version, _))| (batch, version)))
     }
 }
 
@@ -333,8 +340,6 @@ impl MixedRows {
                 while stream.peek(&mut self.scratch).is_some_and(|row| row.as_ref().is_ok_and(|row| row.key == self.key)) {
                     let row = stream.take_head().map_err(Error::sstable)?;
                     let (version, sequence) = match row.version {
-                        FrozenRowVersion::Committed { version } => (version, u64::MAX),
-                        FrozenRowVersion::Resolved { version, sequence } => (version, sequence),
                         FrozenRowVersion::Pending { transaction, sequence } => {
                             let version = if let Some(lease) = &self.lease {
                                 match table.pending_visibility(&lease.overlay, transaction, sequence).map_err(Error::transaction)? {
@@ -356,6 +361,7 @@ impl MixedRows {
                             };
                             (version, sequence)
                         }
+                        stamp => stamp.committed_order().ok_or(Error::Corrupt)?,
                     };
                     if self.before.is_some_and(|(base_version, base_sequence)|
                         version > base_version || (version == base_version && sequence >= base_sequence)) {

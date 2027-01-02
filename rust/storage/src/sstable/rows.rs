@@ -254,6 +254,7 @@ impl<'a> RowWriter<'a> {
 #[derive(Default)]
 struct RowBuffer<R> {
     keys: Vec<u8>,
+    last_visible: Option<usize>,
     rows: R,
 }
 
@@ -522,6 +523,16 @@ impl Sstable {
         end: Bound<&[u8]>,
         projection: &Projection,
     ) -> Result<Option<PhysicalRow>> {
+        self.first_version_from(lo, end, projection)?.map(PhysicalRow::committed).transpose()
+    }
+
+    /// Keep the statement identity until the caller has compared all runs.
+    pub fn first_version_from(
+        &self,
+        lo: &[u8],
+        end: Bound<&[u8]>,
+        projection: &Projection,
+    ) -> Result<Option<PhysicalRow<FrozenRowVersion>>> {
         use super::directory::{self, Probe, Read};
         if self.before_first(end) {
             return Ok(None);
@@ -530,7 +541,7 @@ impl Sstable {
         let Some(index) = self.macros.seek(lo, &mut pin)? else { return Ok(None) };
         let (_, item) = self.macros.entry(index, &mut pin)?;
         let bounds = (Bound::Included(lo), end);
-        let select = |child: usize, micro: &Reader<'_>, scratch: &mut Scratch| -> Result<Option<PhysicalRow>> {
+        let select = |child: usize, micro: &Reader<'_>, scratch: &mut Scratch| -> Result<Option<PhysicalRow<FrozenRowVersion>>> {
             if index == 0 && child == 0 {
                 self.observe_first(micro, scratch)?;
             }
@@ -538,7 +549,7 @@ impl Sstable {
             let mut first = RowBuffer::<Option<StoredRow>>::default();
             let filter = RowFilter { search: Selection::First(lo), bounds, versions: Versions::All };
             selection.collect(self, micro, scratch, filter, &[], &mut first)?;
-            first.rows.map(|row| row.decode(self, first.keys, &[], selection.framed())?.committed()).transpose()
+            first.rows.map(|row| row.decode(self, first.keys, &[], selection.framed())).transpose()
         };
         if self.inline.is_none() {
             let point = super::bloom::point_prefix(lo, end);
@@ -722,6 +733,8 @@ impl ReadPlan {
         let source = batch.children.as_ref().unwrap().source(position);
         let filter = RowFilter { search: selection, bounds, versions: self.versions };
         self.selection.collect(table, &micro, &mut scratch.cells, filter, source, &mut batch.output)?;
+        // In reverse order a newer version may follow in a different block.
+        if self.reverse { batch.output.last_visible = None; }
         batch.remaining = 0..batch.output.rows.len();
         Ok(true)
     }
@@ -790,9 +803,16 @@ impl ReadSelection {
             ReadSelection::Ordinals(positions) => Some(positions.as_slice()),
             _ => None,
         };
-        let RowBuffer { keys, rows } = output;
-        keys.clear();
-        let mut previous = None;
+        let RowBuffer { keys, rows, last_visible } = output;
+        // A forward snapshot sees the newest visible version first. Carry just
+        // its key across empty blocks and refills, reusing the decoded buffer.
+        if let Some(offset) = last_visible {
+            keys.copy_within(*offset.., 0);
+            keys.truncate(keys.len() - *offset);
+            *offset = 0;
+        } else {
+            keys.clear();
+        }
         let positions = micro.positions(filter.search, scratch)?;
         scratch.reset();
         rows.prepare(positions.len());
@@ -817,18 +837,18 @@ impl ReadSelection {
                     }
                 }
                 Versions::Committed { after, through } => {
-                    let FrozenRowVersion::Committed { version } = version else {
+                    let Some((version, _)) = version.committed_order() else {
                         return Err(InvalidData.into());
                     };
                     // Physical order is newest first, even when drained backwards.
-                    // Adjacent batches may still contain versions of the same key.
+                    // Only reverse scans may still return siblings across batches.
                     if version <= after || version > through
-                        || previous.is_some_and(|i: usize| keys[i..start] == keys[key.clone()])
+                        || last_visible.is_some_and(|i: usize| keys[i..start] == keys[key.clone()])
                     {
                         keys.truncate(start);
                         continue;
                     }
-                    previous = Some(start);
+                    *last_visible = Some(start);
                 }
             }
             let tag = row.cell(1)?.bytes()?;
@@ -1010,13 +1030,14 @@ impl<T: AsRef<Sstable>> RowStream<T> {
     }
 
     /// Push down a committed snapshot window only after the caller has
-    /// excluded tables that need transaction or statement resolution.
+    /// excluded pending transactions. Physical ties are in statement order.
     pub fn for_snapshot(
         table: T, bounds: impl Into<(Bound<Vec<u8>>, Bound<Vec<u8>>)>,
         reverse: bool, projection: Projection, after: u64, through: u64,
     ) -> Self {
         let mut rows = Self::new(table, bounds, reverse, projection);
-        if after != 0 || rows.table.as_ref().single_through > through {
+        let single_through = rows.table.as_ref().single_through;
+        if after != 0 || single_through == u64::MAX || single_through > through {
             rows.cursor.plan.versions = Versions::Committed { after, through };
         }
         rows
@@ -1105,7 +1126,7 @@ impl Iterator for RowBatch<'_> {
 
 impl PhysicalRow<FrozenRowVersion> {
     #[inline]
-    fn committed(self) -> Result<PhysicalRow> {
+    pub fn committed(self) -> Result<PhysicalRow> {
         let version = version_number(self.version)?;
         Ok(PhysicalRow { key: self.key, version, data: self.data })
     }
@@ -1113,10 +1134,7 @@ impl PhysicalRow<FrozenRowVersion> {
 
 #[inline]
 fn version_number(version: FrozenRowVersion) -> Result<u64> {
-    match version {
-        FrozenRowVersion::Committed { version } | FrozenRowVersion::Resolved { version, .. } => Ok(version),
-        FrozenRowVersion::Pending { .. } => Err(InvalidData.into()),
-    }
+    version.committed_order().map(|(version, _)| version).ok_or_else(|| InvalidData.into())
 }
 
 mod reuse;

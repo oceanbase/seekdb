@@ -385,9 +385,9 @@ fn projected_strings_preserve_packed_runs_and_nulls() {
 
 #[test]
 fn bounded_reads_respect_physical_versions_within_a_microblock() {
-    use std::ops::Bound::{Excluded, Included};
+    use std::ops::Bound::{Excluded, Included, Unbounded};
     use storage::sstable::{
-        row_point_bounds, BlockPolicy, Compression, PhysicalRow, Projection, RowWriter, Writer,
+        row_point_bounds, BlockPolicy, Compression, PhysicalRow, Projection, RowScratch, RowStream, RowWriter, Writer,
     };
     use storage_row::{FrozenTabletData, TabletId};
 
@@ -442,5 +442,16 @@ fn bounded_reads_respect_physical_versions_within_a_microblock() {
             }
             assert_eq!(actual, expected);
         }
+
+        let mut rows = RowStream::for_snapshot(
+            std::sync::Arc::new(table), (Unbounded, Unbounded), false, Projection::All, 0, u64::MAX,
+        );
+        let mut scratch = RowScratch::default();
+        for key in 1..=16 {
+            let row = rows.next_version(&mut scratch).unwrap().unwrap();
+            assert_eq!(row.key, [0, key]);
+            assert_eq!(row.version.committed_order().unwrap().0, 5);
+        }
+        assert!(rows.next_version(&mut scratch).is_none());
     }
 }

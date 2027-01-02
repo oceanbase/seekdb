@@ -472,11 +472,6 @@ impl TabletRead {
             upper: range.upper.map(<[u8]>::to_vec),
             reverse: range.reverse,
             limit: range.limit,
-            // The committed merge drops duplicate heads before yielding a
-            // winner. There can be no later sibling if each input is unique.
-            single_version: self.pin.physical.tables.iter().all(|table| {
-                table.is_single_version() && !table.needs_sequence_merge()
-            }),
             overlay_done: window.base_only,
             done: !live,
             overlay: Vec::new().into_iter().peekable(),
@@ -692,7 +687,6 @@ pub struct TabletScan {
     upper: Bound<Vec<u8>>,
     reverse: bool,
     limit: usize,
-    single_version: bool,
     overlay_done: bool,
     done: bool,
     overlay: OverlayPage,
@@ -706,14 +700,12 @@ enum ScanDisk {
     Unopened,
     // The merged head stays in its microblock until it wins against memory.
     Batches(disk_rows::CommittedRows),
-    // Resolving several versions of a key can advance past its original block.
-    Versions(Box<VersionCursor>),
+    // A point has only a head. A version stream can outlive its original block.
+    Resolved {
+        rows: Option<Box<std::iter::Peekable<disk_rows::Rows>>>,
+        head: Option<PhysicalRow>,
+    },
     Done,
-}
-
-struct VersionCursor {
-    rows: std::iter::Peekable<disk_rows::Rows>,
-    head: Option<PhysicalRow>,
 }
 
 enum ScanCandidate<'a> {
@@ -762,10 +754,11 @@ impl ScanDisk {
                     }
                 }
             }
-            Self::Versions(cursor) => {
-                let VersionCursor { rows, head } = cursor.as_mut();
+            Self::Resolved { rows, head } => {
                 if head.is_none() {
-                    *head = latest_visible(rows, window)?;
+                    if let Some(rows) = rows {
+                        *head = latest_visible(rows, window)?;
+                    }
                 }
                 if let Some(row) = head {
                     match merge_order(&row.key, row.version) {
@@ -802,7 +795,7 @@ impl TabletScan {
     ) -> Result<(), E> {
         if self.done || self.returned == self.limit { return Ok(()); }
         // An uninterrupted batch can be drained without merging each row again.
-        self.open_disk();
+        self.open_disk()?;
         if matches!(self.disk, ScanDisk::Batches(_)) {
             self.load_overlay()?;
             if self.overlay.peek().is_none() {
@@ -837,12 +830,30 @@ impl TabletScan {
         })
     }
 
-    fn open_disk(&mut self) {
-        if !matches!(self.disk, ScanDisk::Unopened) { return; }
+    fn open_disk(&mut self) -> Result<(), Error> {
+        if !matches!(self.disk, ScanDisk::Unopened) { return Ok(()); }
+        // One logical key needs no stream per file. Keep the disk winner in
+        // the same merge as a range so the transaction overlay still applies.
+        if let (Bound::Included(lo), Bound::Included(hi)) = (&self.lower, &self.upper) {
+            let view = &self.read.pin.physical;
+            if lo == hi && !view.tables.iter().any(|t| t.has_pending()) {
+                let row = view.point_row(lo, self.window.through, self.include_values, self.read.columns.clone())?;
+                let head = row.filter(|r| self.window.contains(r.version));
+                self.disk = ScanDisk::Resolved { rows: None, head };
+                return Ok(());
+            }
+        }
         self.disk = match self.disk_rows() {
-            disk_rows::Rows::Committed(rows) if self.single_version => ScanDisk::Batches(rows),
-            rows => ScanDisk::Versions(Box::new(VersionCursor { rows: rows.peekable(), head: None })),
+            // Forward snapshots discard older versions across block refills.
+            // In reverse order a newer sibling may still follow.
+            disk_rows::Rows::Committed(rows)
+                if !self.reverse || self.read.pin.physical.tables.iter().all(|t| t.is_single_version()) =>
+            {
+                ScanDisk::Batches(rows)
+            }
+            rows => ScanDisk::Resolved { rows: Some(Box::new(rows.peekable())), head: None },
         };
+        Ok(())
     }
 
     fn load_overlay(&mut self) -> Result<(), Error> {
@@ -882,7 +893,7 @@ impl TabletScan {
         if self.done || self.returned == self.limit { return Ok(None); }
         // Any early error terminates this cursor. Only a delivered row reopens it.
         self.done = true;
-        self.open_disk();
+        self.open_disk()?;
         loop {
             self.load_overlay()?;
             let Some(candidate) = self.disk.next_candidate(&mut self.overlay, self.reverse, self.window)? else {
