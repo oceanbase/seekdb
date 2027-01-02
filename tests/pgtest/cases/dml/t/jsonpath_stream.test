@@ -84,3 +84,12 @@ SELECT jsonb_path_query_first('[1,2,3]', '$[*]?(@ == 5)') IS NULL AS absent;
 SELECT jsonb_path_query_first('[1,2,3]', '$[*]?(@ >= 1) + 1');
 --error 42704
 SELECT jsonb_path_query_first('{"a":[1,2]}', '$.a[*]?(@ == 1 || @ == $missing)', '{}', true);
+SELECT jsonb_path_query_first('[0,false,{},2,3]', '$[*]?(@ == 2)') AS resumed,
+       jsonb_path_exists('[0,false,{},2,3]', '$[*]?(@ == 2)') AS found,
+       jsonb_path_exists('[0,false,{},2,3]', '$[*]?(@ > 3)') AS absent;
+SELECT jsonb_path_query_first('{"items":[{"a":{"n":0}},{},{"a":{"n":[3]}},{"a":{"n":4}}]}', '$.items[*]?(@.a.n > 1)') AS nested,
+       jsonb_path_exists_tz('[0,[2],3]', '$[*]?(@ == 2)') AS unwrapped;
+SELECT jsonb_path_query_first_tz('[1,2,null]', '$[*]?(@ == null)') AS first_null,
+       jsonb_path_exists('[1,2,null]', '$[*]?(@ == null)') AS found;
+--error 42704
+SELECT jsonb_path_exists('[1,2]', 'strict $[*]?(@ == 1 || @ == $missing)');

@@ -113,3 +113,9 @@ matched
 3
 absent
 t
+resumed	found	absent
+2	t	f
+nested	unwrapped
+{"a": {"n": [3]}}	t
+first_null	found
+null	t
