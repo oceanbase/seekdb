@@ -119,6 +119,8 @@ pub enum WriteBatch<'a> {
     All,
     Empty,
     Values(usize),
+    /// Each source row supplies parameters for the same INSERT template.
+    Source(&'a [Vec<ScalarValue>]),
     Image(usize, &'a Row),
 }
 
@@ -163,12 +165,13 @@ impl<W: StatementWriter> WriteState<'_, W> {
         let eval = eval.with_control(&execution);
         match operation {
             WriteOperation::Insert { rows, on_conflict_do_nothing, layout } => {
-                let (offset, rows) = match batch {
-                    WriteBatch::All => (0, rows.as_slice()),
-                    WriteBatch::Values(index) => (index, std::slice::from_ref(rows.get(index).ok_or(Error::InvalidProgram)?)),
+                let (offset, rows, source) = match batch {
+                    WriteBatch::All => (0, rows.as_slice(), None),
+                    WriteBatch::Values(index) => (index, std::slice::from_ref(rows.get(index).ok_or(Error::InvalidProgram)?), None),
+                    WriteBatch::Source(inputs) if rows.len() == 1 => (0, rows.as_slice(), Some(inputs)),
                     _ => return Err(Error::InvalidProgram.into()),
                 };
-                insert_rows(rows, &layout.workspace(0), offset, parameters, writer, storage, eval, control,
+                insert_rows(rows, &layout.workspace(0), offset, parameters, source, writer, storage, eval, control,
                     |writer, row| writer.insert(storage, row, *on_conflict_do_nothing))
             }
             WriteOperation::Delete(input) => {
@@ -225,11 +228,12 @@ pub fn execute_insert<W: StatementWriter>(
     control: ExecContext<'_>,
     consume: impl FnMut(&mut W, &[ScalarValue]) -> Result<bool, W::Error>,
 ) -> Result<(u64, u64), W::Error> {
-    insert_rows(rows, workspace, 0, parameters, writer, storage, eval, control, consume)
+    insert_rows(rows, workspace, 0, parameters, None, writer, storage, eval, control, consume)
 }
 
 fn insert_rows<W: StatementWriter>(
     rows: &[Vec<Assignment>], workspace: &physical_expr::ExpressionWorkspace, offset: usize, parameters: &[ScalarValue],
+    source: Option<&[Vec<ScalarValue>]>,
     writer: &mut W, storage: &W::Storage, eval: EvalContext<'_>, control: ExecContext<'_>,
     mut consume: impl FnMut(&mut W, &[ScalarValue]) -> Result<bool, W::Error>,
 ) -> Result<(u64, u64), W::Error> {
@@ -237,19 +241,34 @@ fn insert_rows<W: StatementWriter>(
     let eval = eval.with_control(&execution);
     let mut count = 0;
     let layout = W::layout(storage);
-    writer.prepare_insert(storage, rows.len())?;
-    for (index, assignments) in rows.iter().enumerate() {
+    let inputs = source.map_or(rows.len(), <[_]>::len);
+    writer.prepare_insert(storage, inputs)?;
+    // A source template overwrites exactly the same slots every time.
+    // An ordinary VALUES list can assign different columns in each row.
+    let mut reusable = source.map(|_| Row::nulls(layout));
+    for input in 0..inputs {
         control.check()?;
+        let (index, parameters) = match source {
+            Some(batch) => (0, batch[input].as_slice()),
+            None => (input, parameters),
+        };
         let expressions = workspace.row();
-        let mut row = Row::nulls(layout);
-        for assignment in assignments {
+        let mut fresh;
+        let row = match &mut reusable {
+            Some(row) => row,
+            None => {
+                fresh = Row::nulls(layout);
+                &mut fresh
+            }
+        };
+        for assignment in &rows[index] {
             let assignment_site = Some(AssignmentSite { column: W::column_id(storage, assignment.slot.0), row: (offset + index) as u64 + 1 });
             let value = evaluate_assignment(writer, storage, assignment, None, parameters, EvalContext { assignment_site, ..eval }, &expressions)?;
             row.set_with_layout(layout, assignment.slot.0, value).map_err(Error::from)?;
         }
         count += u64::from(consume(writer, row.values())?);
     }
-    writer.finish_insert(rows.len());
+    writer.finish_insert(inputs);
     Ok((count, count))
 }
 

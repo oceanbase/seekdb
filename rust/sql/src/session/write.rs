@@ -1200,7 +1200,7 @@ impl WritePlan {
     ) -> error::Result<u64> {
         let external = input.parameters;
         let terms = self.target.terms.as_deref();
-        self.for_inputs(access, target, input, eval, control, merge, terms, |parameters| {
+        self.for_inputs(access, target, input, eval, control, merge, terms, |parameters, batch| {
             let table = match target {
                 Target::View(view) => {
                     return self.apply_view(access, writer, view, parameters, eval, control, input.batch, terms);
@@ -1217,7 +1217,7 @@ impl WritePlan {
             }
             let width = self.returning.as_ref().map_or(0, |output| output.source_width);
             if width == 0 && !(self.key_width > 0 && table.is_partitioned()) {
-                return self.target.execute_batch(writer, table, parameters, eval, control, input.batch);
+                return self.target.execute_batch(writer, table, parameters, eval, control, batch);
             }
             self.target.execute_joined(writer, table, parameters, width, eval, control)
         })
@@ -1239,15 +1239,15 @@ impl WritePlan {
         control: ExecContext<'_>,
         mut merge: Option<&mut MergeRows>,
         terms: Option<&crate::write::WriteTerms>,
-        mut apply: impl FnMut(&[ScalarValue]) -> error::Result<(u64, u64)>,
+        mut apply: impl FnMut(&[ScalarValue], WriteBatch<'_>) -> error::Result<(u64, u64)>,
     ) -> error::Result<u64> {
         let parameters = input.parameters;
         if matches!(input.batch, WriteBatch::Empty) { return Ok(0); }
         if let Some(row) = input.source {
-            return apply(row).map(|counts| self.target.affected(counts));
+            return apply(row, input.batch).map(|counts| self.target.affected(counts));
         }
         let Some(source) = &self.source else {
-            return apply(parameters).map(|counts| self.target.affected(counts));
+            return apply(parameters, input.batch).map(|counts| self.target.affected(counts));
         };
         let observation = terms.and_then(|terms| terms.source.as_ref());
         if !self.opens_source(parameters, eval)? {
@@ -1268,12 +1268,24 @@ impl WritePlan {
                 Ok::<_, error::Error>(target.oid())
             }
         };
+        // Keep per-row activation for conflict handling, returning images,
+        // routing and triggers that can observe intervening allocations.
+        let batch_insert = self.key_width == 0 && self.conflict.is_none() && self.returning.is_none()
+            && !self.merging && matches!(input.batch, WriteBatch::All)
+            && matches!(target, Target::Table(t) if !t.has_triggers() && !t.is_partitioned() && !t.is_temporary())
+            && matches!(&self.target.operation, physical_plan::write::WriteOperation::Insert {
+                rows, on_conflict_do_nothing: false, ..
+            } if rows.len() == 1);
         let mut read = |control: ExecContext<'_>| source.execute(parameters, access, control, eval, |mut batches| {
             let mut batch = executor::RowBatch::new(std::num::NonZeroUsize::new(64).unwrap());
             loop {
                 batches.read_into(&mut batch)?;
                 if batch.is_empty() { break; }
                 if let Some(input) = observation { input.admit(batch.len()); }
+                if batch_insert {
+                    changed += self.target.affected(apply(parameters, WriteBatch::Source(batch.rows()))?);
+                    continue;
+                }
                 for row in batch.drain() {
                     if self.key_width > 0 {
                         if merge.is_some() || seen.insert((source_oid(&row)?, row_store::not_distinct_key(&row[..self.key_width])?)) {
@@ -1287,7 +1299,7 @@ impl WritePlan {
                         pending.push(row);
                         continue;
                     }
-                    changed += self.target.affected(apply(&row)?);
+                    changed += self.target.affected(apply(&row, input.batch)?);
                 }
             }
             Ok(())
@@ -1299,7 +1311,7 @@ impl WritePlan {
         }
         for row in pending {
             changed += MergeRows::apply(merge.as_deref_mut(), source_oid(&row)?, &row[..self.key_width], || {
-                Ok(self.target.affected(apply(&row)?))
+                Ok(self.target.affected(apply(&row, input.batch)?))
             })?;
         }
         Ok(changed)
