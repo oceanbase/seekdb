@@ -97,11 +97,14 @@ impl Server {
         let peer = Arc::clone(&stream);
         let signal: CancelSignal = Arc::default();
         let interrupted = Arc::clone(&signal);
+        let terminated = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop = terminated.clone();
         let session = Session::new(
             self.instance.clone(),
             Arc::clone(&self.config),
             move || {
                 crate::shutdown::requested()
+                    || stop.load(std::sync::atomic::Ordering::Acquire)
                     || closed(&peer)
                     || interrupted
                         .lock()
@@ -117,6 +120,7 @@ impl Server {
             cancellations: Arc::clone(&self.cancellations),
             registration: OnceLock::new(),
             signal,
+            terminated,
             session: Arc::new(ProtocolSession::new(session)),
             output: stream,
         });
@@ -248,6 +252,7 @@ struct QueryHandler {
     cancellations: Arc<ConnectionManager>,
     registration: OnceLock<(Arc<ConnectionHandle>, ConnectionGuard)>,
     signal: CancelSignal,
+    terminated: Arc<std::sync::atomic::AtomicBool>,
     session: Arc<ProtocolSession>,
     output: Arc<TcpStream>,
 }
@@ -359,7 +364,12 @@ impl QueryHandler {
                 process_error(&mut socket, error, extended || fatal).await?;
                 if fatal { break; }
             }
-            if cancelling { break; }
+            if cancelling || self.terminated.load(std::sync::atomic::Ordering::Acquire) { break; }
+            // The backend PID is assigned by authentication. Publish idle
+            // connections as soon as startup completes, before the first query.
+            if self.registration.get().is_none() && matches!(socket.state(), State::ReadyForQuery) {
+                self.register(&socket);
+            }
         }
         Ok(())
     }
@@ -390,14 +400,24 @@ impl ErrorHandler for QueryHandler {
 }
 
 impl QueryHandler {
+    fn register(&self, client: &impl ClientInfo) -> &(Arc<ConnectionHandle>, ConnectionGuard) {
+        self.registration.get_or_init(|| {
+            let (pid, secret) = client.pid_and_secret_key();
+            let socket = self.output.clone();
+            let stop = self.terminated.clone();
+            self.session.lock().register_backend(pid, move || {
+                stop.store(true, std::sync::atomic::Ordering::Release);
+                // Wake idle reads as well as blocked writes on this connection.
+                let _ = socket.shutdown(std::net::Shutdown::Both);
+            });
+            self.cancellations.register(pid, secret)
+        })
+    }
+
     // A dedicated connection delivers the cancel while the session worker
     // waits synchronously. Replace the signal before each frontend operation.
     async fn start_query(&self, client: &impl ClientInfo) {
-        let (handle, _) = self.registration.get_or_init(|| {
-            let (pid, secret) = client.pid_and_secret_key();
-            self.session.lock().register_backend(pid);
-            self.cancellations.register(pid, secret)
-        });
+        let (handle, _) = self.register(client);
         let signal = handle.start_query().await;
         *self.signal.lock().unwrap() = Some(signal);
     }

@@ -319,6 +319,75 @@ def run_role_login(binary, work):
             rejected(port, second)
 
 
+def run_terminate_backend(binary, work):
+    password = secrets.token_hex(16)
+    with server(binary, work / "terminate", password, work / "terminate.log") as port, ExitStack() as stack:
+        def client(user="root"):
+            db = psycopg.connect(host="127.0.0.1", port=port, user=user, password=password,
+                                 dbname="test", sslmode="disable", autocommit=True, connect_timeout=5)
+            return stack.enter_context(closing(db))
+
+        def disconnected(db, sql="SELECT 1"):
+            try:
+                db.execute(sql)
+            except psycopg.OperationalError:
+                assert db.closed
+            else:
+                raise AssertionError("terminated backend still responded")
+
+        admin = client()
+        for role in ("worker_login", "other_login"):
+            admin.execute(f"CREATE ROLE {role} LOGIN PASSWORD '{password}'")
+        other = client("other_login")
+        worker = client("worker_login")
+        # A newly authenticated connection has not sent its first query.
+        idle = client("worker_login")
+        pid = idle.info.backend_pid
+        deadline = time.monotonic() + 3
+        while not admin.execute("SELECT 1 FROM pg_stat_activity WHERE pid=%s AND usename='worker_login'", (pid,)).fetchone():
+            assert time.monotonic() < deadline, "idle login not registered"
+            time.sleep(0.005)
+        expect_error(other, f"SELECT pg_terminate_backend({pid})", "42501")
+        expect_error(admin, f"SELECT pg_terminate_backend({pid},-1)", "22003")
+        assert worker.execute(f"SELECT pg_terminate_backend({pid},5000)").fetchone() == (True,)
+        disconnected(idle)
+        assert admin.execute(f"SELECT pg_terminate_backend({pid})").fetchone() == (False,)
+
+        admin.execute("GRANT pg_signal_backend TO other_login")
+        expect_error(other, f"SELECT pg_terminate_backend({admin.info.backend_pid})", "42501")
+        assert other.execute(f"SELECT pg_terminate_backend({worker.info.backend_pid})").fetchone() == (True,)
+        disconnected(worker)
+
+        admin.execute("CREATE TABLE held(id int PRIMARY KEY, v int)")
+        admin.execute("INSERT INTO held VALUES(1,10)")
+        admin.execute("SET lock_timeout='2s'")
+        victim = client()
+        victim.execute("BEGIN")
+        victim.execute("UPDATE held SET v=20 WHERE id=1")
+        victim.execute("SELECT pg_advisory_lock(731)")
+        assert admin.execute("SELECT pg_try_advisory_lock(731)").fetchone() == (False,)
+        pid = victim.info.backend_pid
+        assert admin.execute(f"SELECT pg_terminate_backend({pid},5000)").fetchone() == (True,)
+        disconnected(victim)
+        assert admin.execute("UPDATE held SET v=v+1 WHERE id=1 RETURNING v").fetchone() == (11,)
+        assert admin.execute("SELECT pg_try_advisory_lock(731)").fetchone() == (True,)
+        assert admin.execute("SELECT pg_advisory_unlock(731)").fetchone() == (True,)
+
+        active = client()
+        pid = active.info.backend_pid
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(disconnected, active, "SELECT pg_sleep(10)")
+            deadline = time.monotonic() + 5
+            while not admin.execute("SELECT 1 FROM pg_stat_activity WHERE pid=%s "
+                                    "AND state='active' AND wait_event='PgSleep'", (pid,)).fetchone():
+                assert not pending.done() and time.monotonic() < deadline
+                time.sleep(0.005)
+            assert admin.execute(f"SELECT pg_terminate_backend({pid},5000)").fetchone() == (True,)
+            pending.result(timeout=3)
+        assert other.execute("SELECT current_user").fetchone() == ("other_login",)
+        assert client().execute("SELECT * FROM held").fetchall() == [(1, 11)]
+
+
 def run_streamed_lobs(binary, work):
     password = secrets.token_hex(16)
     directory = work / "streamed-results"
@@ -2631,6 +2700,7 @@ def main():
         run_local_login(binary, Path(directory))
         run_password_login(binary, Path(directory))
         run_role_login(binary, Path(directory))
+        run_terminate_backend(binary, Path(directory))
         run_streamed_lobs(binary, Path(directory))
         run_extended_protocol(binary, Path(directory))
         run_error_fields(binary, Path(directory))

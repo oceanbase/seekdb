@@ -31,8 +31,10 @@ struct StatementStatus {
     query: String,
 }
 
-#[derive(Default)]
 pub(crate) struct BackendActivity {
+    terminate: Box<dyn Fn() + Send + Sync>,
+    exited: Mutex<bool>,
+    on_exit: std::sync::Condvar,
     status: Mutex<StatementStatus>,
     copy: Mutex<Option<CopyStatus>>,
     pub(crate) sleeping: AtomicBool,
@@ -89,6 +91,28 @@ impl Drop for CopyActivity {
 pub(crate) struct QueryActivity(Arc<BackendActivity>);
 
 impl BackendActivity {
+    pub(crate) fn new(terminate: impl Fn() + Send + Sync + 'static) -> Self {
+        Self {
+            terminate: Box::new(terminate),
+            exited: Mutex::new(false),
+            on_exit: Default::default(),
+            status: Default::default(),
+            copy: Default::default(),
+            sleeping: Default::default(),
+        }
+    }
+
+    pub(crate) fn terminate(&self) {
+        (self.terminate)();
+    }
+
+    pub(crate) fn wait_for_exit(&self, timeout: std::time::Duration) -> bool {
+        let (exited, _) = self.on_exit.wait_timeout_while(
+            self.exited.lock().unwrap(), timeout, |done| !*done,
+        ).unwrap();
+        *exited
+    }
+
     pub(crate) fn start(self: &Arc<Self>, query: &[u8], track: bool) -> QueryActivity {
         // PostgreSQL reserves one byte of track_activity_query_size for NUL.
         const LIMIT: usize = 1024 - 1;
@@ -131,23 +155,30 @@ impl Backends {
         &self,
         pid: i32,
         connection: &catalog::Connection,
-        user: &str,
+        user: (sql_types::postgres::Oid, &str),
         activity: Arc<BackendActivity>,
     ) {
-        // The server currently authenticates only the bootstrap role.
         self.0.lock().unwrap().insert(pid, Backend {
             database: (connection.catalog().database_oid(), connection.name().to_owned()),
-            user: (sql_types::postgres::Oid(10), user.to_owned()),
+            user: (user.0, user.1.to_owned()),
             activity,
         });
     }
 
-    pub(crate) fn owner(&self, pid: i32) -> Option<sql_types::postgres::Oid> {
-        self.0.lock().unwrap().get(&pid).map(|backend| backend.user.0)
+    // Bind permission checks and the eventual request to one connection,
+    // even if its PID is reused. Never hold the registry lock while waiting.
+    pub(crate) fn target(&self, pid: i32) -> Option<(sql_types::postgres::Oid, Arc<BackendActivity>)> {
+        self.0.lock().unwrap().get(&pid).map(|b| (b.user.0, b.activity.clone()))
     }
 
-    pub(crate) fn remove(&self, pid: i32) {
-        self.0.lock().unwrap().remove(&pid);
+    pub(crate) fn remove(&self, pid: i32, activity: &Arc<BackendActivity>) {
+        let mut entries = self.0.lock().unwrap();
+        if entries.get(&pid).is_some_and(|b| Arc::ptr_eq(activity, &b.activity)) {
+            entries.remove(&pid);
+        }
+        drop(entries);
+        *activity.exited.lock().unwrap() = true;
+        activity.on_exit.notify_all();
     }
 
     pub(crate) fn copy_rows(&self, settings: &variables::SessionSettings) -> Vec<Vec<ScalarValue>> {

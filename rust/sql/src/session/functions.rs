@@ -1160,16 +1160,32 @@ Ok(self.access.resolver()?.constraint_definition(
                 | LoGet | LoPut | LoImport | LoExport, args) => self.large_object_function(function, args),
             (TerminateBackend, [pid, rest @ ..]) => {
                 let pid = pid.as_i64().ok().flatten().ok_or_else(sql_error::invalid_row)? as i32;
-                if rest.first().and_then(|v| v.as_i64().ok().flatten()).is_some_and(|n| n < 0) {
+                let timeout = rest.first().and_then(|v| v.as_i64().ok().flatten()).unwrap_or(0);
+                if timeout < 0 {
                     return Err(Diagnostic::error(SqlState::NUMERIC_VALUE_OUT_OF_RANGE,
                         "\"timeout\" must not be negative").into());
                 }
-                let Some(owner) = self.access.instance.backends.owner(pid) else {
+                let Some((owner, target)) = self.access.instance.backends.target(pid) else {
                     return Ok(ScalarValue::boolean(false));
                 };
                 self.access.resolver()?.check_terminate_backend(owner)?;
-                // Sessions share a process. Never deliver an OS signal using a session ID.
-                Err(sql_error::unsupported())
+                target.terminate();
+                if timeout == 0 || pid == self.session.client_id as i32 {
+                    return Ok(ScalarValue::boolean(true));
+                }
+                // Keep long waits interruptible, including reciprocal termination.
+                let started = Instant::now();
+                let limit = std::time::Duration::from_millis(timeout as u64);
+                let probe = self.session.cancellation_probe();
+                let control = self.session.read_control(&probe, &self.session.instance.active_workers);
+                loop {
+                    let remaining = limit.saturating_sub(started.elapsed());
+                    if target.wait_for_exit(remaining.min(std::time::Duration::from_millis(10))) {
+                        return Ok(ScalarValue::boolean(true));
+                    }
+                    if started.elapsed() >= limit { return Ok(ScalarValue::boolean(false)); }
+                    control.check()?;
+                }
             }
             (InputIsValid, [value, name]) => Ok(ScalarValue::boolean(self.input_error(value, name)?.is_none())),
             (InputErrorInfo | SequenceData | SequenceParameters, args) => {
