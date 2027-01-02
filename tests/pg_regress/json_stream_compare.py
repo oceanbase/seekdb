@@ -30,15 +30,40 @@ from json_gin_compare import PostgresSession, Session
 from json_stream_bench import default_items, storage_workload, workload
 
 
+def sparse_workload():
+    """Move the same two selected fields past unselected integer columns."""
+    setup = "BEGIN;\n"
+    queries = {}
+    tables = []
+    rows = 2048
+    for width in (0, 64, 256):
+        name = f"json_scan_{width}"
+        tables.append(name)
+        unused = "".join(f" spare{n} int," for n in range(width))
+        setup += f"""CREATE TABLE {name}(id int PRIMARY KEY,{unused} doc jsonb, path jsonpath);
+INSERT INTO {name} (id, doc, path)
+SELECT i, jsonb_build_object('n', i), '$.n'::jsonpath FROM generate_series(1,{rows}) s(i);
+"""
+        for label, expr in (
+            ("member", "(doc->>'n')::int"),
+            ("stored", "jsonb_path_query_first(doc,path)::int"),
+        ):
+            queries[f"{width}_{label}"] = (f"SELECT sum({expr}) FROM {name}", rows * (rows + 1) // 2)
+    return setup, queries, "DROP TABLE " + ", ".join(tables) + ";"
+
+
 def compare(sessions, workloads, rounds):
     order = list(sessions)
     results = {}
     for group in workloads:
         cleanup = "ROLLBACK;"
-        if group in ("committed", "isolated", "entropy"):
-            setup, queries, drop = storage_workload(
-                default_items("storage"), large_only=group == "isolated", entropy=group == "entropy",
-            )
+        if group in ("committed", "isolated", "entropy", "sparse"):
+            if group == "sparse":
+                setup, queries, drop = sparse_workload()
+            else:
+                setup, queries, drop = storage_workload(
+                    default_items("storage"), large_only=group == "isolated", entropy=group == "entropy",
+                )
             setup += "COMMIT; BEGIN; SET LOCAL work_mem = '64kB';"
             cleanup += drop
         else:
@@ -71,8 +96,8 @@ def main():
     parser.add_argument("--sql-cpu", type=int, help="pin only each SQL serving thread to this Linux CPU")
     groups = ("controls", "chained", "projection", "batch")
     parser.add_argument(
-        "--workloads", nargs="+", choices=groups + ("filters", "first", "ranges", "typed", "storage", "committed", "isolated", "entropy"),
-        default=groups, help="committed, isolated and entropy create and drop persistent fixtures in test databases",
+        "--workloads", nargs="+", choices=groups + ("filters", "first", "ranges", "typed", "storage", "committed", "isolated", "entropy", "sparse"),
+        default=groups, help="committed, isolated, entropy and sparse create and drop persistent fixtures in test databases",
     )
     args = parser.parse_args()
     labels, pids, _ = zip(*args.server)
