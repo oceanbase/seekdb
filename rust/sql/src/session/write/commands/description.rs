@@ -109,10 +109,8 @@ impl<'a> Observation<'a> {
             let scope = access.with_common(&common[..slot]);
             scope.bindings.replace(command.bindings);
             let describe = |input: &ReadPlan, origins: &Origins| -> error::Result<Plan> {
-                let mut description = origins
-                    .bound(&scope, input, self.options.verbose, self.display)
-                    .ok_or_else(sql_error::unsupported)?;
-                description.track_memory(input, self.options.memory);
+                let mut description =
+                    origins.write_input(&scope, input, self.options, self.display)?;
                 if let Some(metrics) = &self.metrics {
                     description.attach(metrics);
                 }
@@ -139,7 +137,7 @@ impl<'a> Observation<'a> {
                         pair,
                         memory,
                         plan.output(),
-                        self.options.verbose,
+                        self.options,
                         self.display,
                         None,
                     )?.completed(elapsed))
@@ -182,6 +180,8 @@ pub(in crate::session) fn describe(
     let options = PgExplainOptions {
         verbose: display.verbose,
         memory: display.memory,
+        output: display.output,
+        costs: display.costs,
         ..Default::default()
     };
     query.settings.explain_write = Some(options);

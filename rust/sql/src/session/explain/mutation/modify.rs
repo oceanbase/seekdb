@@ -144,10 +144,11 @@ impl Modification {
         pair: &PairJoin,
         memory: PlanningMemory,
         output: &[String],
-        verbose: bool,
+        options: PgExplainOptions,
         display: &[values::ScalarValue],
         reads: Option<BufferReads>,
     ) -> Result<Self> {
+        let verbose = options.verbose;
         let table = &pair.target.table;
         let alias = std::str::from_utf8(&pair.target.alias)?;
         let schema = |table: &Relation| {
@@ -202,7 +203,7 @@ impl Modification {
             assignments: Vec::new(),
             returning: None,
             sources: vec![super::super::Plan::merge_candidates(
-                access, pair, verbose, display,
+                access, pair, options, display,
             )?],
             tuples: merge,
             probes: super::super::Plan::merge_probes(pair, verbose),
@@ -218,7 +219,7 @@ impl Modification {
     ) -> Result<Self> {
         if let Some(pair) = &plan.pair {
             let memory = Self::merge_memory(pair, Some(plan), options.memory);
-            return Self::merge(access, pair, memory, plan.output(), options.verbose, values, None);
+            return Self::merge(access, pair, memory, plan.output(), options, values, None);
         }
         let verbose = options.verbose;
         let mut action = Self::describe(access, plan, options, values)?;

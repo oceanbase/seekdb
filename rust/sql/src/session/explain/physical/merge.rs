@@ -95,9 +95,10 @@ impl Plan {
         access: &super::super::Access<'_>,
         pair: &PairJoin,
         index: usize,
-        verbose: bool,
+        options: parser::query::PgExplainOptions,
         display: &[values::ScalarValue],
     ) -> error::Result<InputPlan> {
+        let verbose = options.verbose;
         let stats = pair.stats.as_deref();
         let times = stats.and_then(|s| s.times.as_deref());
         let input = stats.and_then(|s| s.inputs[index]);
@@ -111,11 +112,8 @@ impl Plan {
             match &pair.source {
                 SourceInput::Scan(side) => side,
                 SourceInput::Query { plan, key } => {
-                    let mut read = plan
-                        .origins
-                        .as_ref()
-                        .and_then(|origins| origins.bound(access, &plan.read, verbose, display))
-                        .ok_or_else(sql_error::unsupported)?;
+                    let origins = plan.origins.as_ref().ok_or_else(sql_error::unsupported)?;
+                    let mut read = origins.write_input(access, &plan.read, options, display)?;
                     if let Some(stats) = stats {
                         read.attach(&stats.read);
                     }
@@ -276,15 +274,16 @@ impl Plan {
     pub(in crate::session) fn merge_candidates(
         access: &super::super::Access<'_>,
         pair: &PairJoin,
-        verbose: bool,
+        options: parser::query::PgExplainOptions,
         display: &[values::ScalarValue],
     ) -> error::Result<Self> {
+        let verbose = options.verbose;
         let mut plan = Self { steps: Vec::new() };
         let stats = pair.stats.as_deref();
         let times = stats.and_then(|s| s.times.as_deref());
         let mut inputs = Vec::with_capacity(2);
         for index in 0..2 {
-            let mut input = plan.candidate_input(access, pair, index, verbose, display)?;
+            let mut input = plan.candidate_input(access, pair, index, options, display)?;
             let sample = stats.and_then(|s| s.inputs[index]);
             let (op, rows) = if !pair.hash {
                 let sort = Operator::Sort {

@@ -204,11 +204,10 @@ fn merge_read(access: &Access<'_>, query: crate::QuerySource<'_>, types: Paramet
         crate::select::SelectPurpose::Execute(types), || Ok(access))?;
     if let Some(pair) = PairJoin::read_only(access, &bound.query) {
         let memory = Modification::merge_memory(&pair, None, options.memory);
-        return Modification::merge(access, &pair, memory, &[], verbose, display, None).map(Some);
+        return Modification::merge(access, &pair, memory, &[], options, display, None).map(Some);
     }
     let (action, read, origins) = Modification::read_merge(access, bound, verbose)?;
-    let mut source = origins.bound(access, &read, verbose, display).ok_or_else(sql_error::unsupported)?;
-    source.track_memory(&read, options.memory);
+    let source = origins.write_input(access, &read, options, display)?;
     Ok(Some(action.read_result(source.finish(), None)))
 }
 

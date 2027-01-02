@@ -10,3 +10,33 @@ QUERY PLAN
 [{"Plan":{"Node Type":"Result"}}]
 application_name
 before_plan
+QUERY PLAN
+[{"Plan":{"Alias":"items","Node Type":"Seq Scan","Relation Name":"items"}}]
+QUERY PLAN
+[{"Plan":{"Alias":"items","Filter":"(k = 2)","Node Type":"Seq Scan","Relation Name":"items"}}]
+QUERY PLAN
+[{"Plan":{"Node Type":"Sort","Plan Rows":2,"Plan Width":4,"Plans":[{"Alias":"items","Node Type":"Seq Scan","Parent Relationship":"Outer","Plan Rows":2,"Plan Width":4,"Relation Name":"items","Startup Cost":0.0,"Total Cost":1.02}],"Sort Key":["k"],"Startup Cost":1.03,"Total Cost":1.03}}]
+QUERY PLAN
+[{"Plan":{"Node Type":"Sort","Plans":[{"Alias":"items","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"items"}],"Sort Key":["k"]}}]
+QUERY PLAN
+[{"Plan":{"Node Type":"Sort","Plans":[{"Alias":"items","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"items"}],"Sort Key":["k"]}}]
+QUERY PLAN
+[{"Plan":{"Alias":"output_items","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Parallel Aware":false,"Plans":[{"Node Type":"Sort","Parent Relationship":"Outer","Plan Rows":2,"Plan Width":4,"Plans":[{"Alias":"items","Node Type":"Seq Scan","Parent Relationship":"Outer","Plan Rows":2,"Plan Width":4,"Relation Name":"items","Startup Cost":0.0,"Total Cost":1.02}],"Sort Key":["k"],"Startup Cost":1.03,"Total Cost":1.03}],"Relation Name":"output_items"}}]
+QUERY PLAN
+[{"Plan":{"Alias":"output_items","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Parallel Aware":false,"Plans":[{"Node Type":"Sort","Parent Relationship":"Outer","Plans":[{"Alias":"items","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"items"}],"Sort Key":["k"]}],"Relation Name":"output_items"}}]
+QUERY PLAN
+[{"Plan":{"Alias":"output_items","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Parallel Aware":false,"Plans":[{"Node Type":"Sort","Parent Relationship":"Outer","Plans":[{"Alias":"items","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"items"}],"Sort Key":["k"]}],"Relation Name":"output_items"}}]
+QUERY PLAN
+[{"Plan":{"Alias":"saved","CTE Name":"saved","Node Type":"CTE Scan","Plans":[{"Alias":"output_items","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Parallel Aware":false,"Parent Relationship":"InitPlan","Plans":[{"Alias":"items","Node Type":"Seq Scan","Parent Relationship":"Outer","Plan Rows":2,"Plan Width":4,"Relation Name":"items","Startup Cost":0.0,"Total Cost":1.02}],"Relation Name":"output_items","Subplan Name":"CTE saved"}]}}]
+QUERY PLAN
+[{"Plan":{"Alias":"output_items","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Parallel Aware":false,"Plans":[{"Node Type":"Sort","Parent Relationship":"Outer","Plan Rows":2,"Plan Width":4,"Plans":[{"Alias":"items","Node Type":"Seq Scan","Parent Relationship":"Outer","Plan Rows":2,"Plan Width":4,"Relation Name":"items","Startup Cost":0.0,"Total Cost":1.02}],"Sort Key":["k"],"Startup Cost":1.03,"Total Cost":1.03}],"Relation Name":"output_items"}}]
+QUERY PLAN
+[{"Plan":{"Alias":"o","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Merge","Parallel Aware":false,"Plans":[{"Join Type":"Left","Merge Cond":"(i.k = o.k)","Node Type":"Merge Join","Parent Relationship":"Outer","Plans":[{"Node Type":"Sort","Parent Relationship":"Outer","Plans":[{"Hash Cond":"(i.k = j.k)","Join Type":"Inner","Node Type":"Hash Join","Parent Relationship":"Outer","Plans":[{"Alias":"i","Node Type":"Seq Scan","Parent Relationship":"Outer","Plan Rows":2,"Plan Width":5,"Relation Name":"items","Startup Cost":0.0,"Total Cost":1.02},{"Node Type":"Hash","Parent Relationship":"Inner","Plans":[{"Alias":"j","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"items"}]}]}],"Sort Key":["i.k"]},{"Node Type":"Sort","Parent Relationship":"Inner","Plans":[{"Alias":"o","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"output_items"}],"Sort Key":["o.k"]}]}],"Relation Name":"output_items"}}]
+rows_before_analyze
+0
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"output_items","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Alias":"items","Node Type":"Seq Scan","Parent Relationship":"Outer","Plan Rows":2,"Plan Width":4,"Relation Name":"items","Startup Cost":0.0,"Total Cost":1.02}],"Relation Name":"output_items"}}]
+rows_after_analyze
+2
+rows_after_rollback
+0

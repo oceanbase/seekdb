@@ -12,4 +12,30 @@ EXPLAIN (FORMAT JSON) SELECT k FROM items OFFSET 1;
 SELECT count(*) AS n FROM (SELECT k FROM items OFFSET 1) AS pending;
 EXPLAIN (FORMAT JSON) SELECT set_config('application_name','example',false);
 SHOW application_name;
+EXPLAIN (FORMAT JSON, COSTS ON) SELECT k FROM items;
+ANALYZE items;
+EXPLAIN (FORMAT JSON, COSTS ON) SELECT k FROM items WHERE k=2;
+EXPLAIN (FORMAT JSON, COSTS ON) SELECT k FROM items ORDER BY k;
+EXPLAIN (FORMAT JSON, COSTS OFF) SELECT k FROM items ORDER BY k;
+EXPLAIN (FORMAT JSON) SELECT k FROM items ORDER BY k;
+CREATE TABLE output_items(k int);
+EXPLAIN (FORMAT JSON, COSTS ON) INSERT INTO output_items SELECT k FROM items ORDER BY k;
+EXPLAIN (FORMAT JSON, COSTS OFF) INSERT INTO output_items SELECT k FROM items ORDER BY k;
+EXPLAIN (FORMAT JSON) INSERT INTO output_items SELECT k FROM items ORDER BY k;
+EXPLAIN (FORMAT JSON, COSTS ON) WITH saved AS (
+  INSERT INTO output_items SELECT k FROM items RETURNING k
+) SELECT k FROM saved;
+PREPARE save_items AS INSERT INTO output_items SELECT k FROM items ORDER BY k;
+EXPLAIN (FORMAT JSON, COSTS ON) EXECUTE save_items;
+DEALLOCATE save_items;
+EXPLAIN (FORMAT JSON, COSTS ON) MERGE INTO output_items o
+USING items i JOIN items j ON i.k=j.k ON o.k=i.k
+WHEN MATCHED THEN DELETE WHEN NOT MATCHED THEN INSERT VALUES(i.k);
+SELECT count(*) AS rows_before_analyze FROM output_items;
+BEGIN;
+EXPLAIN (ANALYZE, FORMAT JSON, COSTS ON) INSERT INTO output_items SELECT k FROM items;
+SELECT count(*) AS rows_after_analyze FROM output_items;
+ROLLBACK;
+SELECT count(*) AS rows_after_rollback FROM output_items;
+DROP TABLE output_items;
 DROP TABLE items;
