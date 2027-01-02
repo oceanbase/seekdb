@@ -180,6 +180,15 @@ impl ScalarValue {
         }
     }
 
+    /// SQL jsonb_cmp exposes the integer result. Ordering operators use its sign.
+    pub fn compare_jsonb(&self, other: &Self) -> Result<i32, Error> {
+        let left = self.json_storage(Oid::JSONB)?;
+        let right = other.json_storage(Oid::JSONB)?;
+        jsonb::Node::root(&left)
+            .and_then(|a| a.compare(jsonb::Node::root(&right)?))
+            .map_err(|_| Error::InvalidRow)
+    }
+
     /// Computed results may arrive as textual scalars. Encode those at
     /// the storage boundary without changing the representation of SQL text.
     pub fn json_storage(&self, oid: Oid) -> Result<Cow<'_, [u8]>, Error> {

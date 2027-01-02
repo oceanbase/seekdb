@@ -337,7 +337,7 @@ impl<'a> Node<'a> {
         Ok(offset)
     }
 
-    fn string(self) -> Result<std::borrow::Cow<'a, str>, Error> {
+    pub(super) fn string(self) -> Result<std::borrow::Cow<'a, str>, Error> {
         let raw = self.scalar()?.ok_or(Error::Syntax)?;
         super::escape::unquote(raw)
     }

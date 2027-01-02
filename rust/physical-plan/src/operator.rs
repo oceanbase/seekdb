@@ -220,6 +220,7 @@ pub struct BoundSortKey<'a> {
 
 enum BoundComparison {
     Signed,
+    Jsonb,
     Text(charset::TextCollation),
     General,
 }
@@ -237,7 +238,10 @@ impl BoundSortKey<'_> {
             BoundComparison::Signed => left.as_i64()?.zip(right.as_i64()?).map(|(a, b)| a.cmp(&b)),
             BoundComparison::Text(rule) => left.as_bytes()?.zip(right.as_bytes()?)
                 .map(|(a, b)| rule.compare(a, b)),
-            BoundComparison::General => None,
+            BoundComparison::Jsonb if !left.is_null() && !right.is_null() => {
+                Some(left.compare_jsonb(right)?.cmp(&0))
+            }
+            BoundComparison::Jsonb | BoundComparison::General => None,
         })
     }
 }
@@ -254,6 +258,7 @@ impl SortKey {
                 let declaration = &column.sql_type;
                 let comparison = match (key.comparison, declaration.builtin()) {
                     (SortComparison::Default, Some(Oid::INT2 | Oid::INT4 | Oid::INT8)) => BoundComparison::Signed,
+                    (SortComparison::Default, Some(Oid::JSONB)) => BoundComparison::Jsonb,
                     (SortComparison::Default, Some(Oid::TEXT | Oid::VARCHAR)) => declaration.text_collation()
                         .map_or(BoundComparison::General, BoundComparison::Text),
                     _ => BoundComparison::General,

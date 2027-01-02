@@ -96,7 +96,9 @@ impl PreparedComparison {
                         Truth::Unknown
                     });
                 }
-                let ordering = if let Some(fields) = left_type.record_fields() {
+                let ordering = if left_type.oid() == Oid::JSONB && right_type.oid() == Oid::JSONB {
+                    left.compare_jsonb(&right)?.cmp(&0)
+                } else if let Some(fields) = left_type.record_fields() {
                     record::anonymous_order(
                         left.as_bytes()?.ok_or(Error::TypeMismatch)?,
                         right.as_bytes()?.ok_or(Error::TypeMismatch)?,

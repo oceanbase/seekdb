@@ -878,9 +878,8 @@ pub(crate) fn jsonb_array_element_text(call: &FunctionCall<'_>) -> Result<Scalar
 }
 
 pub(crate) fn jsonb_cmp(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
-    json::postgres::compare(&call.text(0)?, &call.text(1)?)
-        .map(|order| ScalarValue::bigint(order as i64))
-        .map_err(|_| Error::InvalidText)
+    let result = call.value(0)?.compare_jsonb(call.value(1)?)?;
+    Ok(ScalarValue::bigint(i64::from(result)))
 }
 
 pub(crate) fn jsonb_pretty(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {

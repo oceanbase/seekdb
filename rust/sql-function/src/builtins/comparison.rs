@@ -174,15 +174,14 @@ pub(crate) fn integer_cmp(call: &FunctionCall<'_>) -> Result<ScalarValue, Functi
 }
 
 fn compare(call: &FunctionCall<'_>, operation: Comparison) -> Result<ScalarValue, FunctionError> {
-    let left = call.view(0)?;
-    let right = call.view(1)?;
-    if call.argument_type(0)?.oid() == Oid::JSONB && call.argument_type(1)?.oid() == Oid::JSONB {
-        let order = json::postgres::compare(&call.text(0)?, &call.text(1)?)
-            .map_err(|_| FunctionError::InvalidText)?;
-        return Ok(ScalarValue::boolean(operation.test(order)));
-    }
     let a = call.argument_type(0)?.oid();
     let b = call.argument_type(1)?.oid();
+    if a == Oid::JSONB && b == Oid::JSONB {
+        let order = call.value(0)?.compare_jsonb(call.value(1)?)?.cmp(&0);
+        return Ok(ScalarValue::boolean(operation.test(order)));
+    }
+    let left = call.view(0)?;
+    let right = call.view(1)?;
     let calendar = |ty| matches!(ty, Oid::DATE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ);
     if a != b && calendar(a) && calendar(b) {
         let zoned = a == Oid::TIMESTAMPTZ || b == Oid::TIMESTAMPTZ;

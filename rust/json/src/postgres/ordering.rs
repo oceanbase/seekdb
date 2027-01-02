@@ -12,9 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! PostgreSQL ordering for normalized jsonb text.
+//! PostgreSQL JSONB order over borrowed binary documents.
 
-use super::{array_elements, escape, raw, Error};
+use super::{
+    jsonb::{self, Node},
+    Error,
+};
+use smallvec::SmallVec;
 use std::cmp::Ordering;
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
@@ -28,18 +32,16 @@ enum Kind {
     Object,
 }
 
-fn kind(raw: &str, depth: u32) -> Result<Kind, Error> {
-    match raw.as_bytes().first() {
-        // PostgreSQL wraps a top-level scalar in a one-element array.
-        // The element count makes [] precede even null at the root.
-        Some(b'[') if depth == 0 && raw == "[]" => Ok(Kind::EmptyRootArray),
-        Some(b'n') => Ok(Kind::Null),
-        Some(b'"') => Ok(Kind::String),
-        Some(b'-' | b'0'..=b'9') => Ok(Kind::Number),
-        Some(b't' | b'f') => Ok(Kind::Boolean),
-        Some(b'[') => Ok(Kind::Array),
-        Some(b'{') => Ok(Kind::Object),
-        _ => Err(Error::Syntax),
+fn kind(node: Node<'_>, root: bool) -> Kind {
+    match node.kind() {
+        // Only at the root does PG compare [] with a scalar wrapper of length one.
+        "array" if root && node.count() == 0 => Kind::EmptyRootArray,
+        "null" => Kind::Null,
+        "string" => Kind::String,
+        "number" => Kind::Number,
+        "boolean" => Kind::Boolean,
+        "array" => Kind::Array,
+        _ => Kind::Object,
     }
 }
 
@@ -59,55 +61,96 @@ fn number(left: &str, right: &str) -> Ordering {
     }
 }
 
-/// Both inputs must have been normalized as jsonb, including object key order.
-pub fn compare(left: &str, right: &str) -> Result<Ordering, Error> {
-    compare_at(left, right, 0)
+// jsonb_cmp exposes the first unequal byte difference under C collation.
+// A prefix compares by length with a unit result.
+fn string(left: &str, right: &str) -> i32 {
+    if left == right {
+        return 0;
+    }
+    for (a, b) in left.bytes().zip(right.bytes()) {
+        if a != b {
+            return i32::from(a) - i32::from(b);
+        }
+    }
+    left.len().cmp(&right.len()) as i32
 }
 
-fn compare_at(left: &str, right: &str, depth: u32) -> Result<Ordering, Error> {
-    if depth > crate::DEFAULT_MAX_DEPTH {
-        return Err(Error::Depth);
+struct Frame<'a> {
+    left: Node<'a>,
+    right: Node<'a>,
+    index: usize,
+    object: bool,
+}
+
+impl<'a> Node<'a> {
+    /// Compare cardinality before contents and keys before their values.
+    /// Only the path to the current pair of children occupies stack space.
+    pub fn compare(self, other: Self) -> Result<i32, Error> {
+        let mut parents = SmallVec::<[Frame; 2]>::new();
+        let (mut left, mut right) = (self, other);
+        loop {
+            let a = kind(left, parents.is_empty());
+            let b = kind(right, parents.is_empty());
+            if a != b {
+                return Ok(a.cmp(&b) as i32);
+            }
+            let result = match a {
+                Kind::Null | Kind::EmptyRootArray => 0,
+                Kind::Boolean => left.scalar()?.cmp(&right.scalar()?) as i32,
+                Kind::Number => number(
+                    left.scalar()?.ok_or(Error::Syntax)?,
+                    right.scalar()?.ok_or(Error::Syntax)?,
+                ) as i32,
+                Kind::String => string(&left.string()?, &right.string()?),
+                Kind::Array | Kind::Object => {
+                    let order = left.count().cmp(&right.count());
+                    if order.is_eq() && left.count() != 0 {
+                        if parents.len() >= crate::DEFAULT_MAX_DEPTH as usize {
+                            return Err(Error::Depth);
+                        }
+                        parents.push(Frame {
+                            left,
+                            right,
+                            index: 0,
+                            object: a == Kind::Object,
+                        });
+                    }
+                    order as i32
+                }
+            };
+            if result != 0 {
+                return Ok(result);
+            }
+            loop {
+                let Some(parent) = parents.last_mut() else {
+                    return Ok(0);
+                };
+                let i = parent.index;
+                if i == parent.left.count() {
+                    parents.pop();
+                    continue;
+                }
+                if parent.object {
+                    let result = string(parent.left.key(i)?, parent.right.key(i)?);
+                    if result != 0 {
+                        return Ok(result);
+                    }
+                }
+                parent.index += 1;
+                left = parent.left.child(i)?;
+                right = parent.right.child(i)?;
+                break;
+            }
+        }
     }
+}
+
+/// Text-only consumers, including array elements, use the same ordering.
+pub fn compare(left: &str, right: &str) -> Result<Ordering, Error> {
     if left == right {
         return Ok(Ordering::Equal);
     }
-    let a = kind(left, depth)?;
-    let b = kind(right, depth)?;
-    if a != b {
-        return Ok(a.cmp(&b));
-    }
-    Ok(match a {
-        Kind::EmptyRootArray | Kind::Null => Ordering::Equal,
-        Kind::Boolean => left.cmp(right),
-        Kind::String => escape::unquote(left)?.cmp(&escape::unquote(right)?),
-        Kind::Number => number(left, right),
-        Kind::Array => {
-            let a = array_elements(left)?;
-            let b = array_elements(right)?;
-            let mut order = a.len().cmp(&b.len());
-            for (x, y) in a.into_iter().zip(b) {
-                if !order.is_eq() {
-                    break;
-                }
-                order = compare_at(x, y, depth + 1)?;
-            }
-            order
-        }
-        Kind::Object => {
-            let a = raw::fields(left)?;
-            let b = raw::fields(right)?;
-            let mut order = a.len().cmp(&b.len());
-            for ((k, x), (l, y)) in a.into_iter().zip(b) {
-                if !order.is_eq() {
-                    break;
-                }
-                order = k.cmp(&l);
-                if !order.is_eq() {
-                    break;
-                }
-                order = compare_at(x, y, depth + 1)?;
-            }
-            order
-        }
-    })
+    let left = jsonb::encode(left)?;
+    let right = jsonb::encode(right)?;
+    Ok(Node::root(&left)?.compare(Node::root(&right)?)?.cmp(&0))
 }
