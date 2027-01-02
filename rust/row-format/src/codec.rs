@@ -816,8 +816,12 @@ fn decode_value(bytes: Option<&[u8]>, column: &ColumnDesc, row: RowInput<'_>) ->
         }
         (Some(bytes), StorageType::Bytes) if matches!(declaration.oid(), sql_types::Oid::JSONB | sql_types::Oid::JSONPATH) => {
             match row {
-                RowInput::Image(RowView::Shared(owner) | RowView::Unprojected(owner)) => ScalarValue::from_json_field(declaration.oid(), bytes, owner),
-                RowInput::Image(RowView::Borrowed(_)) | RowInput::Columns { .. } => ScalarValue::from_json_storage(declaration.oid(), bytes.to_vec()),
+                RowInput::Image(RowView::Shared(owner) | RowView::Unprojected(owner)) => {
+                    ScalarValue::from_json_field(declaration.oid(), bytes, owner)
+                }
+                RowInput::Image(RowView::Borrowed(_)) | RowInput::Columns { .. } => {
+                    ScalarValue::copy_json_storage(declaration.oid(), bytes)
+                }
             }.ok()
         }
         (Some(bytes), StorageType::Bytes) if declaration.is_decimal() => decode_default(declaration, bytes).ok(),

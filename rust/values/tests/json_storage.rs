@@ -52,3 +52,32 @@ fn narrow_field_and_missing_default_do_not_pin_unrelated_bytes() {
     );
     assert_eq!(field.as_bytes().unwrap().unwrap(), br#"$."a"[1 to 3]"#);
 }
+
+#[test]
+fn copied_cells_survive_refills_with_stable_memory_charges() {
+    for len in 0..=64 {
+        let key = "x".repeat(len);
+        let text = format!(r#"{{"{key}":1.20}}"#);
+        let path = format!(r#"$."{key}""#);
+        for (oid, mut bytes) in [
+            (Oid::JSONB, jsonb::encode(&text).unwrap()),
+            (Oid::JSONPATH, jsonpath::parse(&path).unwrap()),
+        ] {
+            let reference = ScalarValue::from_json_storage(oid, bytes.clone()).unwrap();
+            let value = ScalarValue::copy_json_storage(oid, &bytes).unwrap();
+            bytes.fill(0);
+            let charge = value.retained_payload_bytes();
+            assert_eq!(value.packed_json(oid), reference.packed_json(oid));
+            assert_eq!(value.as_bytes().unwrap(), reference.as_bytes().unwrap());
+            assert_eq!(value.retained_payload_bytes(), charge);
+            assert!(charge <= reference.retained_payload_bytes());
+            if len == 0 {
+                assert!(charge < reference.retained_payload_bytes());
+            }
+        }
+    }
+    for oid in [Oid::JSONB, Oid::JSONPATH] {
+        assert!(ScalarValue::copy_json_storage(oid, &[]).is_err());
+        assert!(ScalarValue::copy_json_storage(oid, &[255; 64]).is_err());
+    }
+}

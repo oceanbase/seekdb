@@ -20,11 +20,19 @@ use json::postgres::{jsonb, jsonpath};
 use sql_types::Oid;
 use std::{
     borrow::Cow,
-    sync::{Arc, OnceLock},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, OnceLock,
+    },
 };
+
+// Five machine words including the tag and length. A one-word cached
+// text length keeps the whole scalar allocation at its previous size.
+const INLINE_BYTES: usize = 5 * size_of::<usize>() - 2;
 
 #[derive(Debug)]
 enum Image {
+    Inline { len: u8, bytes: [u8; INLINE_BYTES] },
     Owned(Vec<u8>),
     Field(Arc<[u8]>, std::range::Range<usize>),
 }
@@ -32,6 +40,7 @@ enum Image {
 impl Image {
     fn bytes(&self) -> &[u8] {
         match self {
+            Self::Inline { len, bytes } => &bytes[..usize::from(*len)],
             Self::Owned(data) => data,
             Self::Field(row, range) => &row[*range],
         }
@@ -39,6 +48,7 @@ impl Image {
 
     fn retained(&self) -> usize {
         match self {
+            Self::Inline { .. } => 0,
             Self::Owned(data) => data.capacity(),
             Self::Field(row, _) => 2 * size_of::<usize>() + row.len(),
         }
@@ -49,7 +59,7 @@ impl Image {
 pub(super) struct Packed {
     pub(super) oid: Oid,
     data: Image,
-    text_bytes: OnceLock<usize>,
+    text_bytes: AtomicUsize,
     text: OnceLock<Result<Box<str>, Error>>,
 }
 
@@ -83,15 +93,19 @@ impl Packed {
         // the same amount on release, even if a comparison needs text.
         // A lateral join retains the document even when no column requests
         // its text. Reserve the potential cache without formatting it.
-        let text_bytes = self.text_bytes.get_or_init(|| {
-            if self.oid == Oid::JSONB && self.text.get().is_none() {
+        // Valid spellings are nonempty. Concurrent readers can compute
+        // the same length independently. This number publishes no data.
+        let mut text_bytes = self.text_bytes.load(Ordering::Relaxed);
+        if text_bytes == 0 {
+            text_bytes = if self.oid == Oid::JSONB && self.text.get().is_none() {
                 jsonb::Node::root(self.data.bytes())
                     .and_then(jsonb::Node::text_len)
                     .unwrap_or(self.data.bytes().len())
             } else {
                 self.text().map_or(0, <[u8]>::len)
-            }
-        });
+            };
+            self.text_bytes.store(text_bytes, Ordering::Relaxed);
+        }
         size_of::<Self>() + self.data.retained() + text_bytes
     }
 }
@@ -109,7 +123,24 @@ impl ScalarValue {
                 return Self::packed_value(oid, Image::Field(Arc::clone(row), range));
             }
         }
-        Self::from_json_storage(oid, bytes.to_vec())
+        Self::copy_json_storage(oid, bytes)
+    }
+
+    /// A borrowed cell must survive a batch refill. Keep short programs
+    /// and documents in the same allocation as their scalar owner.
+    pub fn copy_json_storage(oid: Oid, source: &[u8]) -> Result<Self, Error> {
+        if source.len() > INLINE_BYTES {
+            return Self::from_json_storage(oid, source.to_vec());
+        }
+        let mut bytes = [0; INLINE_BYTES];
+        bytes[..source.len()].copy_from_slice(source);
+        Self::packed_value(
+            oid,
+            Image::Inline {
+                len: source.len() as u8,
+                bytes,
+            },
+        )
     }
 
     fn packed_value(oid: Oid, data: Image) -> Result<Self, Error> {
@@ -126,7 +157,7 @@ impl ScalarValue {
             oid,
             data,
             text: OnceLock::new(),
-            text_bytes: OnceLock::new(),
+            text_bytes: AtomicUsize::new(0),
         }))))
     }
 
