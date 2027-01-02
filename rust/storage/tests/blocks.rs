@@ -338,7 +338,7 @@ fn compressed_string_columns_reuse_descriptors_across_projections() {
 fn filtered_projection_keeps_each_version_and_its_writer_across_refills() {
     use std::ops::Bound::{Excluded, Included};
     use std::sync::Arc;
-    use storage::sstable::{row_end, row_prefix, Projection, RowWriter, VersionRows, Writer};
+    use storage::sstable::{row_end, row_prefix, Projection, RowWriter, Rows, VersionRows, Writer};
     use storage_row::{Column, Encoder, FrozenRowVersion, FrozenTabletData, Layout, StorageType, TabletId};
 
     let dir = tempfile::tempdir().unwrap();
@@ -350,8 +350,8 @@ fn filtered_projection_keeps_each_version_and_its_writer_across_refills() {
         id, storage_type: StorageType::Bytes, nullable: id == 17,
         added: 0, dropped: None, missing: None,
     }).collect();
-    let layout = Layout::new(0, columns).unwrap();
-    let mut writer = RowWriter::new(writer, 4096).unwrap().with_layout(Some(Arc::new(layout))).unwrap();
+    let layout = Arc::new(Layout::new(0, columns).unwrap());
+    let mut writer = RowWriter::new(writer, 4096).unwrap().with_layout(Some(layout.clone())).unwrap();
     let image = |n: u64, version: u64, full: bool| {
         let mut row = Encoder::with_capacity(256);
         let text = format!("common-prefix-{n:04}-{version}-{}", "x".repeat(80));
@@ -373,18 +373,43 @@ fn filtered_projection_keeps_each_version_and_its_writer_across_refills() {
     let table = writer.finish().unwrap().unwrap();
     for reverse in [false, true] {
         let bounds = (Included(row_prefix(tablet, &23u64.to_be_bytes())), Excluded(row_end(tablet, &490u64.to_be_bytes())));
-        let rows = VersionRows::new(&table, bounds, reverse, Projection::Columns(Arc::from([17])))
+        let rows = VersionRows::new(&table, bounds.clone(), reverse, Projection::Columns(Arc::from([17])))
             .with_candidates(Some(Arc::new(|key| key[7] & 1 == 0)));
         let mut expected = (24u64..=490).step_by(2).flat_map(|n| [(n, 8), (n, 4)]).collect::<Vec<_>>();
         if reverse { expected.reverse(); }
         let actual = rows.collect::<Result<Vec<_>, _>>().unwrap();
         assert_eq!(actual.len(), expected.len());
+        let ids = [17, Layout::WRITER_XID];
+        let mut scan = Rows::new(&table, bounds, reverse, Projection::Columns(Arc::from(ids)))
+            .with_candidates(Some(Arc::new(|key| key[7] & 1 == 0)));
         for (row, (n, version)) in actual.into_iter().zip(expected) {
             assert_eq!(row.key, n.to_be_bytes());
             assert_eq!(row.version, FrozenRowVersion::Committed { version });
             let FrozenTabletData::Value(value) = row.data else { panic!("expected a live row") };
             assert_eq!(&*value, image(n, version, false));
+
+            // Alternate decoding and raw pulls on the same cursor. Both
+            // must advance exactly once, in either direction across blocks.
+            let mut batch = scan.batch().unwrap();
+            if (n + version).is_multiple_of(6) {
+                batch.next_with(|key, v, bytes| {
+                    assert_eq!((key, v, bytes), (row.key.as_slice(), version, Some(value.as_ref())));
+                }).unwrap().unwrap();
+            } else {
+                batch.next_for_decode(|key, v, input| {
+                    assert_eq!((key, v), (row.key.as_slice(), version));
+                    let mut rebuilt = Encoder::with_capacity(128);
+                    let xid = layout.visit_with_writer(input.unwrap(), Some(&ids), |id, bytes| {
+                        rebuilt.push(id, bytes)
+                    }).unwrap();
+                    if let Some(xid) = xid {
+                        rebuilt.push(Layout::WRITER_XID, Some(&xid.to_le_bytes())).unwrap();
+                    }
+                    assert_eq!(rebuilt.finish_image(0).unwrap(), value.as_ref());
+                }).unwrap().unwrap();
+            }
         }
+        assert!(scan.next().is_none());
     }
 }
 
