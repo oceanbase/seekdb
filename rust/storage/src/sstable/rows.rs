@@ -432,15 +432,23 @@ impl StoredRow {
 
     #[inline]
     fn data(&self, table: &Sstable, source: RowSource<'_>, opaque_projection: Option<&[u32]>) -> Result<FrozenTabletData> {
-        let payload = self.payload.read(table, source, None)?;
         let data = if self.deleted {
-            FrozenTabletData::Delete(payload)
+            FrozenTabletData::Delete(self.payload.read(table, source, None)?)
         } else if let Some(ids) = opaque_projection {
-            // A restored image may carry a complete framed row in one cell.
-            let selected = storage_row::project(&payload, std::iter::empty(), ids, payload.len()).ok_or(InvalidData)?;
+            // Project directly from a framed cell while its block is pinned.
+            // Overflow images still need an owner until projection finishes.
+            let owned;
+            let payload = match self.payload.bytes(source) {
+                Some(bytes) => bytes,
+                None => {
+                    owned = self.payload.read(table, source, None)?;
+                    &owned
+                }
+            };
+            let selected = storage_row::project(payload, std::iter::empty(), ids, payload.len()).ok_or(InvalidData)?;
             FrozenTabletData::Value(selected.into())
         } else {
-            FrozenTabletData::Value(payload)
+            FrozenTabletData::Value(self.payload.read(table, source, None)?)
         };
         Ok(data)
     }
