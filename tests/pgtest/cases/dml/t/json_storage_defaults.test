@@ -73,3 +73,23 @@ INSERT INTO json_numbers VALUES (8,'{"n":32768}','$.n');
 SELECT sum(jsonb_path_query_first(doc,p)::smallint) FROM json_numbers;
 SELECT sum(jsonb_path_query_first(doc,p)::bigint) AS wide_sum FROM json_numbers;
 DROP TABLE json_numbers;
+BEGIN;
+CREATE TABLE json_chains(doc jsonb,p jsonpath);
+INSERT INTO json_chains VALUES
+ ('{"a":[{"n":8},{"n":-3}]}','$.a[0]'),
+ ('{"a":[{"n":6}]}','$.a[last]'),
+ ('{"a":[{"n":9}]}','$.a[*]'),
+ ('{"a":[]}','$.a[0]'),
+ ('{"a":{"n":13}}','$.a[0]'),
+ ('{"a":[{"n":null}]}','$.a[0]'),
+ ('{}','$.a[0]'),(NULL,'$.a[0]');
+SELECT sum((doc->'a'->0->>'n')::int) AS first_sum FROM json_chains;
+SELECT sum((doc->'a'-> -1->'n')::int) AS last_sum FROM json_chains;
+SELECT sum((jsonb_path_query_first(doc,p)->>'n')::int) AS path_sum FROM json_chains;
+SELECT sum(jsonb_path_query_first(jsonb_path_query_first(doc,p),'$.n')::int) AS nested_sum FROM json_chains;
+SELECT sum(jsonb_path_query_first(doc,'$.a[0].n')::int) AS indexed_sum FROM json_chains;
+SELECT jsonb_path_query_array('[1,2,3]','$[0,2,0]') AS multiple,
+       jsonb_path_query_array('[1,2,3]','$[0 to 1]') AS ranged,
+       jsonb_path_query_array('[1,2,3]','$[-1]') AS negative;
+DROP TABLE json_chains;
+COMMIT;

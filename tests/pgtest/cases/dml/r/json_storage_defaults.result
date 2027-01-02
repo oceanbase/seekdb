@@ -27,3 +27,15 @@ rounded_sum
 -3
 wide_sum
 32765
+first_sum
+23
+last_sum
+12
+path_sum
+36
+nested_sum
+36
+indexed_sum
+36
+multiple	ranged	negative
+[1, 3, 1]	[1, 2]	[]
