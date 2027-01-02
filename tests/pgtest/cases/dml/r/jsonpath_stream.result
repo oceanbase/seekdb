@@ -101,3 +101,9 @@ v
 v
 {"": {"": 2}}
 {"": {"": 3}}
+first_item	found
+null	t
+empty_seq	found
+t	f
+object_item	unwrapped
+{"a": null, "z": 1.20}	42

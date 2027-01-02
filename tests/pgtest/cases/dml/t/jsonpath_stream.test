@@ -61,3 +61,17 @@ DROP TABLE stream_parents;
 SELECT v FROM jsonb_path_query('[{"":{"中":3}},{"":{"中":1}},{"":{"中":[5]}},{},{"":{"中":null}}]', '$[*]?(@.""."中" >= 2)') p(v);
 SELECT v FROM jsonb_path_query('[{"a":{"b":{"c":3}}},{"a":{"b":{"c":2}}},{"a":{"b":[{"c":5}]}}]', '$[*]?(@.a.b.c > 2)') p(v);
 SELECT v FROM jsonb_path_query('[{"":{"":1}},{"":{"":2}},{"":{"":3}}]', '$[*]?(@.""."" > 1)') p(v);
+SELECT jsonb_path_query_first('{"a":{"b":[null,1]}}','strict $.a.b[*]') AS first_item,
+       jsonb_path_exists('{"a":{"b":[null,1]}}','strict $.a.b[*]') AS found;
+SELECT jsonb_path_query_first_tz('{"a":[]}','$.a[*]') IS NULL AS empty_seq,
+       jsonb_path_exists_tz('{"a":[]}','strict $.a[*]') AS found;
+SELECT jsonb_path_query_first('{"a":[{"z":1.20,"a":null},false]}','$.a[*]') AS object_item,
+       jsonb_path_query_first('[{},{"n":42}]','$.n') AS unwrapped;
+--error 2203A
+SELECT jsonb_path_query_first('[{"n":1},{}]','strict $[*].n');
+--error 2203A
+SELECT jsonb_path_exists('[{"n":1},{}]','strict $[*].n');
+--error 22023
+SELECT jsonb_path_query_first('[1,2]','$[*]','[]',true);
+--error 2203A
+SELECT jsonb_path_query_first('[1,2]','strict $.missing');
