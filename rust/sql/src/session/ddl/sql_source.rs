@@ -63,7 +63,7 @@ impl Session {
         };
         let resolver = access.resolver()?;
         let def = resolver.cast_function(oid)?;
-        if let query::FunctionBody::Expression(expr) = &def.body {
+        if let Some(expr) = def.invoker_expression() {
             let columns = (1..=args.len() as u64).collect::<Vec<_>>();
             return crate::compile_row_expression(expr, &columns)?.evaluate(args);
         }
@@ -181,6 +181,10 @@ impl Session {
             if types != Default::default() {
                 std::sync::Arc::make_mut(&mut block.definition)
                     .specialize(types, |oid| resolver.function_type(oid))?;
+            }
+            // A bound definer expression has no SQL source to reparse.
+            if matches!(block.definition.body, query::FunctionBody::Expression(_)) {
+                return self.run_sql_body(access, &block, args, &[], pending, settings);
             }
             // BEGIN ATOMIC has an analyzed body. Its reconstructed statement
             // follows the existing SQL utility path, including VOID results.

@@ -459,12 +459,10 @@ pub(super) fn sql_call(
         })
         .collect::<error::Result<Vec<_>>>()?;
     let defaults = def.omitted_arguments(supplied).ok_or_else(sql_error::unsupported)?;
-    let body = match &def.body {
-        query::FunctionBody::Window { .. } => return Err(sql_error::unsupported()),
-        query::FunctionBody::Expression(expr) => Some(expr.as_ref()),
-        query::FunctionBody::Block { .. } | query::FunctionBody::SqlQuery { .. } | query::FunctionBody::Wasm { .. } => None,
-    };
-    for expr in defaults.iter().chain(body) {
+    if matches!(def.body, query::FunctionBody::Window { .. }) {
+        return Err(sql_error::unsupported());
+    }
+    for expr in defaults.iter().chain(def.invoker_expression()) {
         for oid in expr.called_functions() {
             catalog.require_execute(oid)?;
         }

@@ -69,9 +69,67 @@ ALTER TABLE atomic_in RENAME COLUMN n TO qty;
 SELECT sync_atomic();
 SELECT id, amount, price FROM atomic_out ORDER BY id;
 CREATE FUNCTION atomic_expr(v int) RETURNS int LANGUAGE sql RETURN v + 1;
---error 0A000
 ALTER FUNCTION atomic_expr(int) SECURITY DEFINER;
 SELECT pg_get_functiondef('atomic_expr(int)'::regprocedure);
+SELECT atomic_expr(3) AS owner_result;
+ALTER FUNCTION atomic_expr(int) SECURITY INVOKER;
+SELECT pg_get_functiondef('atomic_expr(int)'::regprocedure);
+
+CREATE ROLE atomic_owner;
+CREATE ROLE atomic_reader;
+CREATE SCHEMA routine_acl AUTHORIZATION atomic_owner;
+GRANT USAGE ON SCHEMA routine_acl TO atomic_reader;
+SET ROLE atomic_owner;
+CREATE TABLE routine_acl.private_values(k int, v int);
+INSERT INTO routine_acl.private_values VALUES (1,42);
+CREATE FUNCTION routine_acl.actor() RETURNS name LANGUAGE sql RETURN CURRENT_USER;
+CREATE FUNCTION routine_acl.divide(x int) RETURNS int LANGUAGE sql RETURN 12 / x;
+--delimiter //
+CREATE FUNCTION routine_acl.read_value(x int) RETURNS int LANGUAGE sql
+BEGIN ATOMIC SELECT v FROM routine_acl.private_values WHERE k=x; END//
+--delimiter ;
+RESET ROLE;
+SET ROLE atomic_reader;
+SELECT routine_acl.actor() AS effective, current_user AS caller;
+--error 42501
+SELECT routine_acl.read_value(1);
+--error 42501
+ALTER FUNCTION routine_acl.actor() SECURITY DEFINER;
+RESET ROLE;
+SET ROLE atomic_owner;
+ALTER FUNCTION routine_acl.actor() SECURITY DEFINER;
+ALTER FUNCTION routine_acl.read_value(int) SECURITY DEFINER;
+ALTER FUNCTION routine_acl.divide(int) SECURITY DEFINER;
+--error 2BP01
+ALTER TABLE routine_acl.private_values DROP COLUMN v;
+RESET ROLE;
+SET ROLE atomic_reader;
+SELECT routine_acl.actor() AS effective, routine_acl.read_value(1) AS allowed, current_user AS caller;
+--error 42501
+SELECT v FROM routine_acl.private_values;
+--error 22012
+SELECT routine_acl.divide(0);
+SELECT current_user AS restored_after_error;
+--error 42501
+ALTER FUNCTION routine_acl.actor() SECURITY INVOKER;
+RESET ROLE;
+SET ROLE atomic_owner;
+ALTER FUNCTION routine_acl.actor() SECURITY INVOKER;
+ALTER FUNCTION routine_acl.read_value(int) SECURITY INVOKER;
+ALTER FUNCTION routine_acl.divide(int) SECURITY INVOKER;
+--error 2BP01
+ALTER TABLE routine_acl.private_values DROP COLUMN v;
+RESET ROLE;
+SET ROLE atomic_reader;
+SELECT routine_acl.actor() AS effective, current_user AS caller;
+--error 42501
+SELECT routine_acl.read_value(1);
+SELECT current_user AS restored_after_denial;
+RESET ROLE;
+DROP FUNCTION routine_acl.actor(), routine_acl.divide(int), routine_acl.read_value(int);
+DROP TABLE routine_acl.private_values;
+DROP SCHEMA routine_acl;
+DROP ROLE atomic_reader, atomic_owner;
 
 CREATE TABLE quoted_dep(n int);
 INSERT INTO quoted_dep VALUES (3);

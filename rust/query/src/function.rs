@@ -90,6 +90,7 @@ pub struct SqlFunction {
     pub parallel: ParallelSafety,
     pub cost: f32,
     pub leakproof: bool,
+    pub security_definer: bool,
     pub atomic: bool,
     pub strict: bool,
     pub assertions: Vec<FunctionAssertion>,
@@ -254,8 +255,15 @@ impl SqlFunction {
         Ok(())
     }
 
-    /// Expression bodies can run in a standalone evaluator. Source bodies
-    /// need the session's language handler and the caller's transaction.
+    /// Only invoker expressions may be checked or inlined in the caller's role.
+    pub fn invoker_expression(&self) -> Option<&Expr> {
+        match &self.body {
+            FunctionBody::Expression(expr) if !self.security_definer => Some(expr),
+            _ => None,
+        }
+    }
+
+    /// Source bodies and definer expressions require a session and a transaction.
     pub fn routine_call(&self) -> Option<sql_types::postgres::routines::RoutineCall> {
         use sql_types::postgres::routines::RoutineCall;
         if !matches!(self.body, FunctionBody::SqlQuery { .. }) && !self.uses_block() {
@@ -271,7 +279,9 @@ impl SqlFunction {
     }
 
     pub fn uses_block(&self) -> bool {
-        self.language.is_procedural() && (self.result.builtin().is_some() || matches!(self.body, FunctionBody::Block { .. }))
+        (self.security_definer && matches!(self.body, FunctionBody::Expression(_)))
+            || (self.language.is_procedural()
+                && (self.result.builtin().is_some() || matches!(self.body, FunctionBody::Block { .. })))
     }
 
     /// Compare SQL types, as for explicit call operands. For example, the
@@ -293,10 +303,10 @@ impl SqlFunction {
     /// The original call remains in the catalog for dependency tracking.
     pub fn inline(&self, args: &[crate::Expr]) -> Option<crate::Expr> {
         use crate::Expr;
-        let FunctionBody::Expression(expr) = &self.body else { return None };
+        let expr = self.invoker_expression()?;
         // A direct parameter return has no failing operation inside the
         // function. Other PL bodies must retain their RETURN error frame.
-        if self.language.is_procedural() && !(args.len() == 1 && matches!(expr.as_ref(), Expr::Column(_))) {
+        if self.language.is_procedural() && !(args.len() == 1 && matches!(expr, Expr::Column(_))) {
             return None;
         }
         if !self.assertions.is_empty() || self.strict || !self.notices.is_empty() || self.returns_set
@@ -306,7 +316,7 @@ impl SqlFunction {
         }
         let mut used = vec![false; args.len()];
         let mut valid = true;
-        let mut body = expr.as_ref().clone();
+        let mut body = expr.clone();
         body.substitute_columns(&mut |var, _| {
             let slot = var.catalog_id()?.0.checked_sub(1)? as usize;
             let value = args.get(slot)?;

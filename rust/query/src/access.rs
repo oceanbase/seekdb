@@ -96,7 +96,7 @@ impl Expr {
             calls.insert(oid);
         }
         if let Self::Call { sql: Some(def), .. } = self {
-            if let crate::FunctionBody::Expression(body) = &def.body {
+            if let Some(body) = def.invoker_expression() {
                 body.collect_functions(calls);
             }
         }
