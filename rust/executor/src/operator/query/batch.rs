@@ -74,6 +74,13 @@ pub(super) fn projected_scan<R: super::StatementReader>(
     let mut sample = control.metrics.map(|m| Invocation::new(m, scan));
     let mut cursor = None;
     let workspace = projection.workspace();
+    let integer = match projection {
+        physical_plan::Projection::Expressions { items, .. } => match items.as_slice() {
+            [physical_plan::ProjectionItem::Compute { expr, .. }] => expr.json_integer(),
+            _ => None,
+        },
+        _ => None,
+    };
     let mut columns = Vec::new();
     let mut scratch = ctx.memory.reserve();
     consume(&mut |out| {
@@ -109,6 +116,12 @@ pub(super) fn projected_scan<R: super::StatementReader>(
         }?;
         for (index, row) in columns.chunks_exact(slots.len()).enumerate() {
             ctx.eval.check_iteration(index)?;
+            if let Some(integer) = &integer {
+                if let Some(value) = integer.project(|slot| slots.binary_search(&slot).ok().map(|i| &row[i]), ctx.eval)? {
+                    out.push(value);
+                    continue;
+                }
+            }
             append_projection(
                 projection,
                 |slot| {

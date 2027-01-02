@@ -187,9 +187,14 @@ impl<'a> JsonPathInput<'a> {
         document_root(data, self.position).map(Some)
     }
 
-    // Keep the original owner alive through conversion and charge the same
-    // path and result bytes as Mode::Rows. Explicit vars require validation.
-    fn projected_scalar(self, ctx: FunctionContext<'_>) -> Result<Option<&'a str>> {
+    /// Borrow a single scalar when the existing JSONPath projection can
+    /// prove its cardinality. Mode::First charges only the scalar spelling.
+    pub fn first_scalar(self, ctx: FunctionContext<'_>) -> Result<Option<&'a str>> {
+        self.projected_scalar(ctx, 0)
+    }
+
+    // Mode::Rows also charges its output slot. Both modes validate vars.
+    fn projected_scalar(self, ctx: FunctionContext<'_>, overhead: usize) -> Result<Option<&'a str>> {
         let Some(code) = self.path.packed_json(Oid::JSONPATH) else {
             return Ok(None);
         };
@@ -207,7 +212,7 @@ impl<'a> JsonPathInput<'a> {
             return Ok(None);
         };
         let raw = node.scalar().map_err(invalid)?;
-        if raw.is_some_and(|s| s.len() + size_of::<ScalarValue>() > remaining) {
+        if raw.is_some_and(|s| s.len() + overhead > remaining) {
             return Err(fail(SqlState::OUT_OF_MEMORY, "query memory limit exceeded"));
         }
         Ok(raw)
@@ -273,7 +278,7 @@ fn sequence(
         let found = execute(input, ctx, Mode::Exists, true, false)?;
         return boolean(found.as_i64()? == Some(1), ty, ctx).map(Some);
     }
-    let (mut raw, count, temporal) = if let Some(scalar) = input.projected_scalar(ctx)? {
+    let (mut raw, count, temporal) = if let Some(scalar) = input.projected_scalar(ctx, size_of::<ScalarValue>())? {
         (Cow::Borrowed(scalar), 1, None)
     } else {
         let mut raw = String::new();

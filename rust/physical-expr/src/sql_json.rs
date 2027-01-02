@@ -294,6 +294,8 @@ pub(super) fn scalar<'a>(
     )
 }
 
+mod scalar;
+pub use scalar::JsonInteger;
 mod table;
 pub use table::RootProjection;
 pub(super) enum JsonRows {
