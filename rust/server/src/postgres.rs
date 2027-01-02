@@ -20,7 +20,11 @@ mod numeric;
 mod output;
 mod parameters;
 mod session;
+mod tls;
+mod transport;
 mod types;
+
+pub(crate) use tls::TlsConfig;
 
 use std::io;
 use std::net::{IpAddr, TcpStream};
@@ -64,13 +68,14 @@ type CancelSignal = Arc<Mutex<Option<oneshot::Receiver<()>>>>;
 pub(crate) struct Server {
     instance: RowStore,
     config: Arc<dyn Configuration>,
+    tls: TlsConfig,
     local_only: bool,
     cancellations: Arc<ConnectionManager>,
     backend_ids: Arc<RandomPidSecretKeyGenerator>,
 }
 
 impl Server {
-    pub(crate) fn new(instance: RowStore, config: Arc<dyn Configuration>) -> io::Result<Self> {
+    pub(crate) fn new(instance: RowStore, config: Arc<dyn Configuration>, tls: TlsConfig) -> io::Result<Self> {
         let root = instance
             .login_role("root")
             .map_err(|_| io::Error::other("cannot read bootstrap role"))?
@@ -78,6 +83,7 @@ impl Server {
         Ok(Self {
             instance,
             config,
+            tls,
             local_only: !root.has_password(),
             cancellations: Arc::default(),
             backend_ids: Arc::default(),
@@ -91,9 +97,6 @@ impl Server {
     pub(crate) fn serve(&self, stream: Arc<TcpStream>, id: u32) -> io::Result<()> {
         stream.set_nonblocking(true)?;
         stream.set_nodelay(true)?;
-        // Tokio takes ownership of one descriptor. Synchronous writes, disconnect
-        // probes and listener shutdown all share the original socket.
-        let reader = stream.try_clone()?;
         let peer = Arc::clone(&stream);
         let signal: CancelSignal = Arc::default();
         let interrupted = Arc::clone(&signal);
@@ -112,20 +115,25 @@ impl Server {
             id,
         )
         .with_row_serializer(output::row_serializer);
-        let query = Arc::new(QueryHandler {
-            input: Mutex::default(),
-            cancellations: Arc::clone(&self.cancellations),
-            registration: OnceLock::new(),
-            signal,
-            session: Arc::new(ProtocolSession::new(session)),
-            output: stream,
-        });
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
         runtime.block_on(async {
-            let stream = tokio::net::TcpStream::from_std(reader)?;
-            query.run(stream, self).await
+            use tokio::time::{Duration, Instant, timeout_at};
+            let deadline = Instant::now() + Duration::from_secs(60);
+            let Ok(negotiated) = timeout_at(deadline, transport::negotiate(stream, &self.tls)).await else {
+                return Ok(());
+            };
+            let Some((socket, output)) = negotiated? else { return Ok(()) };
+            let query = Arc::new(QueryHandler {
+                input: Mutex::default(),
+                cancellations: Arc::clone(&self.cancellations),
+                registration: OnceLock::new(),
+                signal,
+                session: Arc::new(ProtocolSession::new(session)),
+                output,
+            });
+            query.run(socket, self, deadline).await
         })
     }
 
@@ -249,24 +257,19 @@ struct QueryHandler {
     registration: OnceLock<(Arc<ConnectionHandle>, ConnectionGuard)>,
     signal: CancelSignal,
     session: Arc<ProtocolSession>,
-    output: Arc<TcpStream>,
+    output: transport::Output,
 }
 
 impl QueryHandler {
     // pgwire normally ends a simple query on CopyDone. A COPY in a batch
     // must resume its remaining statements before sending ReadyForQuery.
-    async fn run(self: Arc<Self>, stream: tokio::net::TcpStream, server: &Server) -> io::Result<()> {
+    async fn run(
+        self: Arc<Self>, mut socket: transport::Socket, server: &Server, deadline: tokio::time::Instant,
+    ) -> io::Result<()> {
         use pgwire::api::PgWireConnectionState as State;
-        use pgwire::tokio::server::{negotiate_tls, process_error, process_message};
-        use tokio::time::{Duration, Instant, timeout_at};
+        use pgwire::tokio::server::{process_error, process_message};
+        use tokio::time::{Instant, timeout_at};
 
-        let deadline = Instant::now() + Duration::from_secs(60);
-        let Ok(socket) = timeout_at(deadline, negotiate_tls::<Prepared>(stream, None)).await else {
-            return Ok(());
-        };
-        let Some(mut socket) = socket? else {
-            return Ok(());
-        };
         let startup = server.startup_handler(Arc::clone(&self.session));
         let cancel = Arc::new(DefaultCancelHandler::new(Arc::clone(&self.cancellations)));
         loop {
