@@ -1890,6 +1890,184 @@ measurements do not establish a tail latency improvement.
   matched the baseline including the existing pg024 trigger snapshot
   failure. The external pipeline remains pending.
 
+### Sparse field access in resident rows
+
+The preceding 256-column profile showed a linear walk through
+unselected field headers. Changes 68f68b8b2e and c5ad1ff8a8 let
+a reader jump to a group of at most 16 fields by physical column ID.
+The same format applies to wide row images across data types.
+
+- Complete and projected images with more than 16 encoded fields
+  can carry a directory. Each entry measures the distance from a
+  group boundary to the end of the field stream. Groups start at
+  the right so the generation and optional writer stay together.
+  A reader checks CRC32C over the count, field stream length and
+  offsets before seeking. This checksum does not cover field
+  contents. Sequential decoding also checks the actual boundaries.
+- The new marker is -2. The plain marker is -1 for short rows
+  and for rows where the directory would exceed the size limit.
+  Including metadata, a directory takes four bytes times the field
+  count rounded up to groups of 16. The sparse fixtures add 0, 20
+  and 68 bytes per encoded image. A resident image retains these
+  bytes. No separate cache or plan compilation step is involved.
+  Columnar SSTable storage keeps its existing layout and rebuilds
+  the offsets when producing a row image.
+- Writers walk the field headers to build offsets after lengths
+  are final. Merges, replacements and MVCC size accounting include
+  the resulting directory. When a projection needs no more fields
+  than there are offsets, it seeks the remaining IDs. A missing
+  column can come from an older version. An explicit SQL NULL
+  already fills the request.
+
+#### Release comparison
+
+[All 19296 timed observations](json-row-directory.json) include
+client elapsed and SQL thread CPU times in milliseconds. Use
+[the comparison driver](../../../tests/pg_regress/json_stream_compare.py)
+on the shared Linux host with the same Release setup as the preceding
+experiment. Build SeekDB with
+`cargo build --release --offline --locked -p server --bin seekdb`.
+Clients used CPUs 8 to 13, with `--sql-cpu 7`, PostgreSQL shared
+buffers of 12 MB and 64 kB work memory for the read fixtures.
+Regression jobs ran concurrently. Each group started fresh local
+servers in orders ABC, BCA, CAB, CBA, BAC and ACB. A is 7846bb832d
+(r210), B is c5ad1ff8a8 (r213) in the final comparison, and C is
+PostgreSQL 19 154617c64f. One warmup and fixture preparation are
+excluded. Each round visits servers in both directions.
+
+- `sparse` uses `--rounds 6 --workloads sparse sparse_tx sparse_insert`.
+  Each server produced 72 samples per query. Read the sum over 2048
+  rows with 0, 64 or 256 unselected NULL integer columns in front of
+  the JSONB and JSONPath fields. The first group reads committed
+  data without forcing a flush. The second reads pending inserts in
+  the same transaction. The last times INSERT alone and checks
+  both the row count and the stored-path sum before rollback.
+- `runs` uses `--rounds 8 --workloads committed storage` for 96
+  samples per query per server. These 40 controls have too few
+  fields to use a directory. The storage group reads pending inserts.
+- Earlier trials use the same server permutations. `prototype` uses
+  an uncommitted build without a checksum for B and only the six
+  committed sparse reads. `checkedTrial` uses 68f68b8b2e (r212)
+  and all 15 sparse cases. Only checked code was committed.
+
+Speed is PG median elapsed time divided by the r213 median.
+Changes compare r213 against r210 within the group. P95 uses
+nearest rank. Linux schedstat returned a zero CPU delta for 16
+samples. All observations are included.
+
+| Query | r210 | r213 | PG19 | Speed | Elapsed change | CPU change | Old P95 | New P95 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `sparse-0_member` | 4.277 | 4.059 | 0.917 | 22.6% | -5.1% | -3.8% | 10.166 | 15.044 |
+| `sparse-0_stored` | 5.658 | 5.117 | 1.445 | 28.2% | -9.6% | -9.5% | 11.799 | 12.010 |
+| `sparse-64_member` | 5.656 | 4.885 | 1.255 | 25.7% | -13.6% | -13.8% | 9.299 | 7.704 |
+| `sparse-64_stored` | 6.518 | 5.779 | 1.780 | 30.8% | -11.3% | -13.0% | 10.243 | 8.613 |
+| `sparse-256_member` | 10.282 | 6.024 | 2.278 | 37.8% | -41.4% | -42.6% | 15.971 | 10.290 |
+| `sparse-256_stored` | 12.020 | 7.748 | 2.995 | 38.7% | -35.5% | -35.5% | 16.582 | 11.284 |
+| `sparse_tx-0_member` | 6.867 | 6.543 | 1.050 | 16.0% | -4.7% | -3.2% | 10.892 | 11.859 |
+| `sparse_tx-0_stored` | 7.213 | 6.966 | 1.605 | 23.0% | -3.4% | -5.2% | 11.031 | 10.263 |
+| `sparse_tx-64_member` | 11.271 | 8.990 | 1.462 | 16.3% | -20.2% | -18.4% | 15.821 | 15.708 |
+| `sparse_tx-64_stored` | 11.276 | 9.892 | 1.874 | 18.9% | -12.3% | -11.7% | 16.270 | 16.409 |
+| `sparse_tx-256_member` | 20.256 | 15.801 | 2.320 | 14.7% | -22.0% | -24.4% | 31.347 | 24.373 |
+| `sparse_tx-256_stored` | 20.760 | 15.312 | 2.776 | 18.1% | -26.2% | -26.0% | 31.987 | 20.859 |
+| `sparse_insert-0` | 25.120 | 25.017 | 7.482 | 29.9% | -0.4% | -1.0% | 41.844 | 44.855 |
+| `sparse_insert-64` | 36.166 | 36.464 | 9.129 | 25.0% | +0.8% | -0.7% | 63.147 | 65.482 |
+| `sparse_insert-256` | 80.214 | 78.359 | 14.438 | 18.4% | -2.3% | -2.0% | 159.464 | 153.069 |
+| `committed-small_id` | 0.527 | 0.541 | 0.230 | 42.5% | +2.7% | -1.4% | 0.952 | 0.972 |
+| `committed-small_member` | 0.766 | 0.783 | 0.281 | 35.9% | +2.2% | -2.4% | 1.116 | 1.144 |
+| `committed-small_stored` | 0.705 | 0.687 | 0.279 | 40.6% | -2.6% | -0.7% | 1.104 | 1.054 |
+| `committed-small_constant` | 0.719 | 0.720 | 0.297 | 41.3% | +0.2% | -3.9% | 1.389 | 1.206 |
+| `committed-small_table` | 0.726 | 0.718 | 0.335 | 46.7% | -1.0% | -2.3% | 0.958 | 1.033 |
+| `committed-large_id` | 0.566 | 0.522 | 0.242 | 46.4% | -7.7% | -3.2% | 0.759 | 0.966 |
+| `committed-large_member` | 2.898 | 2.689 | 2.224 | 82.7% | -7.2% | -8.9% | 4.005 | 3.634 |
+| `committed-large_stored` | 2.984 | 2.729 | 2.353 | 86.2% | -8.5% | -8.6% | 3.815 | 4.125 |
+| `committed-large_constant` | 3.230 | 2.826 | 2.370 | 83.9% | -12.5% | -10.8% | 5.080 | 3.705 |
+| `committed-large_table` | 2.087 | 1.906 | 2.886 | 151.5% | -8.7% | -11.4% | 2.923 | 3.591 |
+| `committed-unused_id` | 0.555 | 0.545 | 0.269 | 49.2% | -1.8% | -3.5% | 1.184 | 0.884 |
+| `committed-unused_member` | 0.756 | 0.752 | 0.302 | 40.2% | -0.6% | -2.1% | 1.089 | 1.042 |
+| `committed-unused_stored` | 0.763 | 0.740 | 0.317 | 42.8% | -3.0% | -4.7% | 1.808 | 1.163 |
+| `committed-unused_constant` | 0.709 | 0.707 | 0.312 | 44.2% | -0.3% | -0.7% | 2.362 | 1.181 |
+| `committed-unused_table` | 0.764 | 0.742 | 0.380 | 51.1% | -2.8% | -3.0% | 1.084 | 1.031 |
+| `committed-many_id` | 2.555 | 2.565 | 0.501 | 19.5% | +0.4% | -0.4% | 4.175 | 3.754 |
+| `committed-many_member` | 5.265 | 5.068 | 0.976 | 19.3% | -3.7% | -6.9% | 8.192 | 7.714 |
+| `committed-many_stored` | 6.973 | 6.435 | 1.561 | 24.3% | -7.7% | -9.7% | 9.978 | 9.124 |
+| `committed-many_constant` | 6.606 | 5.918 | 1.505 | 25.4% | -10.4% | -11.5% | 8.889 | 8.446 |
+| `committed-many_table` | 10.497 | 9.871 | 2.508 | 25.4% | -6.0% | -5.5% | 14.901 | 14.194 |
+| `storage-small_id` | 2.688 | 2.866 | 0.477 | 16.6% | +6.6% | +3.3% | 10.671 | 8.144 |
+| `storage-small_member` | 5.241 | 5.558 | 0.628 | 11.3% | +6.1% | -1.7% | 10.525 | 16.173 |
+| `storage-small_stored` | 4.064 | 4.017 | 0.580 | 14.4% | -1.2% | -2.7% | 9.986 | 21.585 |
+| `storage-small_constant` | 3.880 | 4.150 | 0.672 | 16.2% | +7.0% | -2.1% | 13.344 | 19.660 |
+| `storage-small_table` | 3.733 | 3.719 | 0.696 | 18.7% | -0.4% | -9.2% | 10.471 | 16.507 |
+| `storage-large_id` | 3.448 | 3.895 | 0.584 | 15.0% | +13.0% | -5.2% | 10.293 | 16.468 |
+| `storage-large_member` | 5.488 | 5.763 | 2.585 | 44.9% | +5.0% | -5.0% | 12.435 | 14.633 |
+| `storage-large_stored` | 3.908 | 4.007 | 2.551 | 63.7% | +2.5% | -9.0% | 7.717 | 12.255 |
+| `storage-large_constant` | 4.277 | 4.052 | 2.749 | 67.8% | -5.3% | -12.6% | 8.830 | 9.444 |
+| `storage-large_table` | 3.479 | 3.508 | 3.333 | 95.0% | +0.9% | -8.8% | 7.249 | 9.093 |
+| `storage-unused_id` | 2.734 | 2.527 | 0.435 | 17.2% | -7.6% | -4.9% | 8.150 | 9.340 |
+| `storage-unused_member` | 4.937 | 4.905 | 0.566 | 11.5% | -0.6% | -1.5% | 11.493 | 9.563 |
+| `storage-unused_stored` | 3.890 | 3.573 | 0.551 | 15.4% | -8.2% | -6.3% | 8.135 | 6.802 |
+| `storage-unused_constant` | 3.826 | 3.958 | 0.579 | 14.6% | +3.4% | -5.8% | 7.923 | 7.661 |
+| `storage-unused_table` | 3.503 | 3.133 | 0.607 | 19.4% | -10.6% | -6.7% | 9.461 | 7.790 |
+| `storage-many_id` | 4.666 | 4.631 | 0.691 | 14.9% | -0.7% | -7.3% | 11.083 | 12.611 |
+| `storage-many_member` | 9.840 | 10.477 | 1.156 | 11.0% | +6.5% | +1.8% | 16.433 | 15.194 |
+| `storage-many_stored` | 9.835 | 10.170 | 1.892 | 18.6% | +3.4% | -3.3% | 13.864 | 17.887 |
+| `storage-many_constant` | 9.387 | 9.457 | 1.606 | 17.0% | +0.8% | -3.5% | 17.452 | 12.838 |
+| `storage-many_table` | 13.825 | 12.684 | 2.624 | 20.7% | -8.3% | -6.8% | 20.215 | 18.005 |
+
+At 256 unselected columns the median fell 41.4% for member access
+and 35.5% for the stored path. Pending-insert reads fell 22.0%
+and 26.2% respectively. These four cases still reach only 14.7%
+to 38.7% of PG. The 256-column insert took 6.9% longer in the
+first checked trial and 2.3% less time in the final rotation.
+The 64-column insert took 0.8% longer in the final rotation.
+The trials do not establish a write speedup.
+
+Of the 40 controls, 15 had higher elapsed medians and 18 had
+higher P95. The largest median increase was 13.0% for reading
+only the ID on pending inserts with a 1 MiB document. CPU time
+there fell 5.2%. The committed 1 MiB member, stored path and
+constant path reached 82.7%, 86.2% and 83.9% of PG. None of those
+changes isolates a directory effect on short rows.
+
+Repeating the preceding CPU 15 profile with r213 yielded 2846
+samples on committed data. Memory copies, MVCC projection and
+directory seeks accounted for 4.99%, 4.57% and 4.18% in their
+respective symbols. Running the same 500 checked sums within the
+inserting transaction yielded 3610 samples with corresponding shares
+of 4.57%, 4.46% and 4.29%. The remaining transaction latency needs
+further measurement beyond field lookup.
+
+#### Validation
+
+- The storage and engine selections passed 144 tests. Coverage
+  includes two versions with gaps and NULLs, variable field sizes,
+  reconstruction into an exact buffer, damaged directory bytes
+  and a 16777215-byte image shrinking and growing across the limit.
+  Disabling the checksum and losing the neighbour after a missing
+  field each caused the intended test to fail. Restoring the code
+  passed all five projection tests.
+- Run [the differential driver](../../../tests/pg_regress/json_differential.py)
+  against two disposable test databases with
+  `--seed 190212 --cases 128 --wide-rows`. All 2130 statements
+  matched PG19, including 336 aggregate and 56 ordered wide reads.
+  They cover 14 widths, dropped columns, changed defaults, variable
+  length updates, deletes, rollback to a savepoint and commit.
+  Seeds 190731 and 194820 without that option matched 3084 more
+  statements. The 432 size checks, 72 boundary queries, 288 slot
+  queries, 480 matrix queries, 2048 filter checks, 1477 numeric
+  checks and the 4097-row history fixture also matched.
+- The expanded recovery.json_storage case checks 257 wide rows
+  across a forced shutdown with an uncommitted change and a
+  subsequent clean restart. Release CI passed all 115 cases.
+  The nine JSON suites passed, as did
+  pgtest selections of 7, 169, 106 and 54 cases, 27 JSON and
+  executor tests, and the architecture check. Clippy passed for
+  storage-row. Broader Clippy runs still emit existing warnings.
+- Local Linux seekdb_test passed all 26 JSON cases. The assertions
+  on values, snapshots and metadata remain applicable. The broader
+  selection matched the baseline files byte for byte, including
+  the existing pg024_transactions_trigger_statement_snapshot
+  failure (30 of 31 passed). The external pipeline is pending.
+
 ### SQL/JSON response handling
 
 The [format tests](../../../tests/pgtest/cases/dml/t/sql_json_format.test)
