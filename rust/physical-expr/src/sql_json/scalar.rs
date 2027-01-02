@@ -15,7 +15,11 @@
 //! Exact integer projections from JSONB. Other scalars and all failed
 //! conversions stay on the normal expression path for SQL diagnostics.
 use super::{Error, EvalContext, JsonVariables, Oid, PhysicalExpr, PhysicalExprKind, ScalarValue};
-use sql_types::postgres::builtins::procedure::*;
+use sql_function::JsonTablePath;
+use sql_types::postgres::builtins::procedure::{
+    INT2_FROM_JSONB, INT4_FROM_JSONB, INT8_FROM_JSONB, JSONB_OBJECT_FIELD, JSONB_OBJECT_FIELD_TEXT,
+    JSONB_PATH_QUERY_FIRST, JSONB_PATH_QUERY_FIRST_TZ,
+};
 
 pub struct JsonInteger {
     document: usize,
@@ -25,12 +29,8 @@ pub struct JsonInteger {
 
 enum Lookup {
     Field(Box<[u8]>),
-    First { path: Path, vars: JsonVariables },
-}
-
-enum Path {
-    Column(usize),
-    Constant(ScalarValue),
+    Constant(JsonTablePath),
+    First { slot: usize, vars: JsonVariables },
 }
 
 impl PhysicalExpr {
@@ -91,11 +91,15 @@ impl PhysicalExpr {
                     }
                     _ => return None,
                 };
-                let path = match path.kind() {
-                    PhysicalExprKind::Constant(value) => Path::Constant(value.clone()),
-                    _ => Path::Column(path.input_slot()?.0),
-                };
-                Lookup::First { path, vars }
+                match path.kind() {
+                    PhysicalExprKind::Constant(value) => {
+                        Lookup::Constant(JsonTablePath::first_integer(value, &vars, target)?)
+                    }
+                    _ => Lookup::First {
+                        slot: path.input_slot()?.0,
+                        vars,
+                    },
+                }
             }
             _ => return None,
         };
@@ -129,15 +133,13 @@ impl JsonInteger {
                 };
                 node.scalar().ok().flatten()
             }
-            Lookup::First { path, vars } => {
-                let path = match path {
-                    Path::Constant(path) => path,
-                    Path::Column(slot) => {
-                        let Some(path) = get(*slot) else {
-                            return Ok(None);
-                        };
-                        path
-                    }
+            Lookup::Constant(path) => {
+                ctx.functions.control.check()?;
+                return Ok(path.root_column(doc, ctx.functions.control.memory_budget_bytes()));
+            }
+            Lookup::First { slot, vars } => {
+                let Some(path) = get(*slot) else {
+                    return Ok(None);
                 };
                 if doc.is_null() || path.is_null() {
                     return Ok(Some(ScalarValue::NULL));

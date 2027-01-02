@@ -575,6 +575,22 @@ impl JsonTablePath {
             ) => Target::Value(oid),
             _ => return None,
         };
+        Self::prepare_lookup(path, vars, target, matches!(opt.empty, Behavior::Implicit | Behavior::Null))
+    }
+
+    /// A successful exact integer lookup is also a JSONB integer cast.
+    /// Missing items and conversion failures still need the calling
+    /// function's own strict, silent and numeric rounding policies.
+    pub fn first_integer(path: &ScalarValue, vars: &JsonVariables, target: Oid) -> Option<Self> {
+        if !matches!(target, Oid::INT2 | Oid::INT4 | Oid::INT8) {
+            return None;
+        }
+        Self::prepare_lookup(path, vars, Target::Value(target), false)
+    }
+
+    fn prepare_lookup(
+        path: &ScalarValue, vars: &JsonVariables, target: Target, null_on_empty: bool,
+    ) -> Option<Self> {
         let nested = matches!(target, Target::Array);
         if let Some(object) = &vars.object {
             if Document::root(object.packed_json(Oid::JSONB)?).ok()?.kind() != "object" {
@@ -629,8 +645,7 @@ impl JsonTablePath {
             fields,
             code_len: code.len(),
             target,
-            missing_is_empty: program.lax
-                && matches!(opt.empty, Behavior::Implicit | Behavior::Null),
+            missing_is_empty: program.lax && null_on_empty,
         })
     }
 
@@ -670,6 +685,11 @@ impl JsonTablePath {
             }
         }
         Some(Lookup::Found(node))
+    }
+
+    pub fn root_column(&self, doc: &ScalarValue, budget: usize) -> Option<ScalarValue> {
+        let node = Document::root(doc.packed_json(Oid::JSONB)?).ok()?;
+        self.column(JsonTableRow { doc, node }, budget)
     }
 
     #[inline]
