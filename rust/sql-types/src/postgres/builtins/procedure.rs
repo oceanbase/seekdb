@@ -258,6 +258,7 @@ macro_rules! builtin_procedures {
             UUIDV7_INTERVAL = 6430: uuidv7(INTERVAL) -> UUID, null Strict, Volatile, Propagate, scalar(uuid_v7);
             UUID_EXTRACT_TIMESTAMP = 6342: uuid_extract_timestamp(UUID) -> TIMESTAMPTZ, null Strict, Immutable, Always, scalar(uuid_timestamp);
             UUID_EXTRACT_VERSION = 6343: uuid_extract_version(UUID) -> INT2, null Strict, Immutable, Always, scalar(uuid_version);
+            TRGM_SIMILARITY = 16369: trgm_similarity(TEXT, TEXT) -> FLOAT4, null Strict, Immutable, Propagate, scalar(trgm_similarity);
             GEN_RANDOM_UUID = 3432: gen_random_uuid() -> UUID, null Strict, Volatile, Propagate, scalar(random_uuid);
             JSON_ARRAY_LENGTH = 3956: json_array_length(JSON) -> INT4, null Strict, Immutable, Propagate, scalar(json_array_length);
             JSON_TO_RECORD = 3204: json_to_record(JSON) -> RECORD, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::JsonPopulate { mode: crate::postgres::routines::PopulateMode::ToRecord, target: Oid::INVALID, scan: false });

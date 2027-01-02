@@ -16,18 +16,15 @@
 use super::*;
 use crate::DependencyEdge;
 use catalog_storage::{ObjectLockKind, ObjectLockMode};
+use sql_types::postgres::builtins::procedure;
 use std::collections::BTreeSet;
 
 pub struct NativeExtension {
     pub name: &'static str,
     pub version: &'static str,
     pub description: &'static str,
-    members: Members,
-}
-
-enum Members {
-    Functions(&'static [Oid]),
-    Trigram,
+    functions: &'static [(&'static str, Oid)],
+    gin_trgm_ops: bool,
 }
 
 pub const NATIVE_EXTENSIONS: &[NativeExtension] = &[
@@ -35,56 +32,67 @@ pub const NATIVE_EXTENSIONS: &[NativeExtension] = &[
         name: "pgcrypto",
         version: "native-uuid-1",
         description: "Native cryptographic UUID generation (gen_random_uuid)",
-        members: Members::Functions(&[Oid(3432)]), // gen_random_uuid()
+        functions: &[("gen_random_uuid", procedure::GEN_RANDOM_UUID)],
+        gin_trgm_ops: false,
     },
     NativeExtension {
         name: "pg_trgm",
         version: "native-gin-1",
-        description: "Native GIN trigram indexing for LIKE and ILIKE (gin_trgm_ops)",
-        members: Members::Trigram,
+        description: "Trigram similarity and GIN indexing for LIKE and ILIKE (gin_trgm_ops)",
+        functions: &[("similarity", procedure::TRGM_SIMILARITY)],
+        gin_trgm_ops: true,
     },
 ];
 
-fn exported_function(oid: Oid) -> Result<(&'static str, FunctionDefinition), Error> {
+fn exported_function(oid: Oid) -> Result<FunctionDefinition, Error> {
     let proc = sql_types::postgres::routines::routine(oid).ok_or(Error::InvalidCatalog)?;
-    if !proc.args.is_empty() || proc.kind != sql_types::postgres::routines::ProcedureKind::Function {
+    if proc.kind != sql_types::postgres::routines::ProcedureKind::Function {
         return Err(Error::InvalidCatalog);
     }
     let result = proc.result.sql_type();
+    let args: Vec<_> = proc.args.iter().map(|ty| ty.sql_type()).collect();
+    // As in a bound SQL function, relation zero contains the one-based arguments.
+    let operands = args.iter().enumerate().map(|(index, ty)| {
+        query::Expr::Column(query::ColumnRef::Column(query::Var {
+            relation: query::RelationIndex(0),
+            identity: query::ColumnIdentity::Catalog(query::CatalogColumnId(index as u64 + 1)),
+            column_type: sql_types::ColumnDesc::new(ty.clone(), true),
+            width: Default::default(),
+            generated: false,
+        }))
+    }).collect();
+    let parameters = (1..=args.len()).map(|n| format!("${n}")).collect::<Vec<_>>().join(", ");
     let body = query::Expr::Call {
         sql: None,
         function: proc.into(),
-        operands: Box::default(),
-        nullable: false,
+        operands,
+        nullable: !args.is_empty(),
         return_type: result.clone(),
     };
-    Ok((
-        proc.name,
-        FunctionDefinition {
-            security_definer: false,
-            config: Vec::new(),
-            assertions: Vec::new(),
-            variadic: Oid::INVALID,
-            leakproof: false, cost: 100.0, parallel: "u",
-            kind: sql_types::postgres::routines::ProcedureKind::Function,
-            defaults: vec![],
-            replace: false,
-            standard: false,
-            atomic: false,
-            args: vec![],
-            names: vec![],
-            outputs: Vec::new(),
-            result,
-            language: sql_types::postgres::routines::RoutineLanguage::Sql,
-            internal: false,
-            strict: false,
-            notices: vec![],
-            returns_set: false,
-            volatility: proc.volatility,
-            source: format!("SELECT pg_catalog.{}()", proc.name),
-            body: query::FunctionBody::Expression(Box::new(body)),
-        },
-    ))
+    Ok(FunctionDefinition {
+        security_definer: false,
+        config: Vec::new(),
+        assertions: Vec::new(),
+        variadic: Oid::INVALID,
+        leakproof: false, cost: 100.0, parallel: "u",
+        kind: sql_types::postgres::routines::ProcedureKind::Function,
+        defaults: vec![],
+        replace: false,
+        standard: false,
+        atomic: false,
+        names: vec![String::new(); args.len()],
+        args,
+        outputs: Vec::new(),
+        result,
+        language: sql_types::postgres::routines::RoutineLanguage::Sql,
+        internal: false,
+        strict: !proc.args.is_empty() && proc.null_behavior == sql_types::postgres::routines::NullBehavior::Strict,
+        notices: vec![],
+        returns_set: false,
+        volatility: proc.volatility,
+        source: format!("SELECT pg_catalog.{}({parameters})", proc.name),
+        body: query::FunctionBody::Expression(Box::new(body)),
+    })
 }
 
 impl CatalogEdit<'_> {
@@ -128,15 +136,11 @@ impl CatalogEdit<'_> {
         };
         let w = self.writer();
         let owner = ObjectAddress::whole(Extension::DEF.oid, oid);
-        let functions = match module.members {
-            Members::Trigram => {
-                self.install_trigram(namespace, owner)?;
-                return Ok(true);
-            }
-            Members::Functions(functions) => functions,
-        };
-        for &function in functions {
-            let (table, def) = exported_function(function)?;
+        if module.gin_trgm_ops {
+            self.install_trigram(namespace, owner)?;
+        }
+        for &(table, function) in module.functions {
+            let def = exported_function(function)?;
             let (member, _) = self.insert_function(TableName { schema, table }, def)?;
             w.record_dependency(
                 ObjectAddress::procedure(member),
@@ -182,7 +186,7 @@ impl Reader<'_> {
             if module.is_some_and(|m| m.version != row.extversion) {
                 return Err(Error::InvalidCatalog);
             }
-            let members = module.map(|m| &m.members);
+            let trigram = module.is_some_and(|m| m.gin_trgm_ops);
             self.require::<Role>(row.extowner)?;
             self.require::<Namespace>(row.extnamespace)?;
             let group = ObjectAddress::whole(Extension::DEF.oid, row.oid);
@@ -205,40 +209,38 @@ impl Reader<'_> {
                     return Err(Error::InvalidCatalog);
                 }
                 let id = edge.dependent.object_id;
-                match (members, edge.dependent.class_id) {
-                    (None | Some(Members::Functions(_)), ty) if ty == Proc::DEF.oid => {
+                match edge.dependent.class_id {
+                    ty if ty == Proc::DEF.oid => {
                         if !self.require::<Proc>(id)?.user_defined() {
                             return Err(Error::InvalidCatalog);
                         }
                         functions += 1;
                     }
-                    (Some(Members::Trigram), ty) if ty == OperatorClass::DEF.oid && class.is_none() => {
+                    ty if trigram && ty == OperatorClass::DEF.oid && class.is_none() => {
                         class = Some(self.require::<OperatorClass>(id)?);
                     }
-                    (Some(Members::Trigram), ty) if ty == OperatorFamily::DEF.oid && family.is_none() => {
+                    ty if trigram && ty == OperatorFamily::DEF.oid && family.is_none() => {
                         family = Some(self.require::<OperatorFamily>(id)?);
                     }
                     _ => return Err(Error::InvalidCatalog),
                 }
             }
-            match members {
-                None => {}
-                Some(Members::Functions(declared)) if functions == declared.len() => {}
-                Some(Members::Trigram) => {
-                    let class = class.ok_or(Error::InvalidCatalog)?;
-                    let family = family.ok_or(Error::InvalidCatalog)?;
-                    if !class.is_trigram()
-                        || family.oid != class.opcfamily
-                        || family.opfname != class.opcname
-                        || family.opfnamespace != row.extnamespace
-                        || class.opcnamespace != row.extnamespace
-                        || class.opcowner != row.extowner
-                        || family.opfowner != row.extowner
-                    {
-                        return Err(Error::InvalidCatalog);
-                    }
+            if module.is_some_and(|m| functions != m.functions.len()) {
+                return Err(Error::InvalidCatalog);
+            }
+            if trigram {
+                let class = class.ok_or(Error::InvalidCatalog)?;
+                let family = family.ok_or(Error::InvalidCatalog)?;
+                if !class.is_trigram()
+                    || family.oid != class.opcfamily
+                    || family.opfname != class.opcname
+                    || family.opfnamespace != row.extnamespace
+                    || class.opcnamespace != row.extnamespace
+                    || class.opcowner != row.extowner
+                    || family.opfowner != row.extowner
+                {
+                    return Err(Error::InvalidCatalog);
                 }
-                _ => return Err(Error::InvalidCatalog),
             }
         }
         Ok(())
