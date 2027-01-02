@@ -68,6 +68,25 @@ pub(super) fn project<'a, 'p>(
                 };
                 node = child;
             }
+            Access::Index(mut ranges) if node.kind() == "array" => {
+                // Only one in-bounds singleton is mode independent. A
+                // negative JSONPath index never counts from the end.
+                let Some((start, None)) = ranges.next().transpose().map_err(invalid)? else {
+                    return Ok(None);
+                };
+                if ranges.next().is_some() || node.count() == 0 {
+                    return Ok(None);
+                }
+                let index = match start.read().map_err(invalid)? {
+                    Op::Last => node.count() - 1,
+                    Op::Literal(raw) => match raw.parse::<i32>() {
+                        Ok(i) if i >= 0 && (i as usize) < node.count() => i as usize,
+                        _ => return Ok(None),
+                    },
+                    _ => return Ok(None),
+                };
+                node = node.child(index).map_err(invalid)?;
+            }
             Access::Elements if node.kind() == "array" => {
                 return Ok(match tail.split_first().map_err(invalid)? {
                     None => Some(Projection::Elements(node)),
