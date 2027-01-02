@@ -3494,3 +3494,61 @@ fn block_sample_ranges_cover_a_flushed_interval_once_in_key_order() {
     }
     assert_eq!(next, keys[240]);
 }
+
+#[test]
+fn wide_pending_rows_preserve_scan_order_visibility_and_recovery() {
+    use storage_row::{Column, Encoder, Layout, StorageType};
+    let dir = tempdir().unwrap();
+    let image = |n: u8| {
+        let mut fields = Encoder::with_capacity(2400);
+        fields.push(17, Some(&[n; 2304])).unwrap();
+        fields.finish_image(0).unwrap()
+    };
+    let id = {
+        let db = open(dir.path(), true);
+        let ddl = begin(&db);
+        let id = db.stage_create_tablet(&ddl).unwrap().id();
+        let column = |id, storage_type| Column {
+            id, storage_type, nullable: false, added: 0, dropped: None, missing: None,
+        };
+        let layout = Layout::new(0, vec![column(16, StorageType::I64), column(17, StorageType::Bytes)]).unwrap();
+        db.stage_layout(&ddl, id, Some(&layout)).unwrap();
+        db.commit(&ddl).unwrap();
+        db.checkpoint().unwrap();
+        test_support::set_memory_budget(&db, 0);
+        let owner = begin(&db);
+        let inputs: Vec<_> = (1..=96).map(|n| ([n], image(n))).collect();
+        write_rows(&db, &owner, id, inputs.iter().map(|(k, v)| Mutation::put(k, v)));
+        flush(&db, id);
+        db.savepoint_named(&owner, b"original").unwrap();
+        db.write(&owner, id, Mutation::put(&[32], &image(201))).unwrap();
+        flush(&db, id);
+        let at = |tx: Option<&Transaction>| {
+            db.read(id, &db.snapshot(tx).unwrap(), None).unwrap()
+                .get_many(&[&[32]]).unwrap().pop().unwrap().map(|r| r.value.to_vec())
+        };
+        assert_eq!(at(Some(&owner)), Some(image(201)));
+        assert_eq!(at(None), None);
+        db.rollback_to_named(&owner, b"original").unwrap();
+        let scan = db.read(id, &db.snapshot(Some(&owner)).unwrap(), None).unwrap();
+        let mut rows = scan.scan(ScanRange {
+            lower: Bound::Included(&[11]), upper: Bound::Excluded(&[87]), reverse: true, limit: 100,
+        }).unwrap();
+        for n in (11..87).rev() {
+            let item = rows.next_with(|k, _, v| (k.to_vec(), v.to_vec())).unwrap();
+            assert_eq!(item, Some((vec![n], image(n))));
+        }
+        assert!(rows.next().is_none());
+        drop(rows);
+        drop(scan);
+        db.commit(&owner).unwrap();
+        assert_eq!(at(None), Some(image(32)));
+        db.checkpoint().unwrap();
+        id
+    };
+    let db = open(dir.path(), false);
+    let read = db.read(id, &db.snapshot(None).unwrap(), None).unwrap();
+    let rows = read.get_many(&[&[96], &[32], &[1], &[97]]).unwrap();
+    let found = rows.into_iter().map(|r| r.map(|r| r.value.to_vec())).collect::<Vec<_>>();
+    assert_eq!(found, [Some(image(96)), Some(image(32)), Some(image(1)), None]);
+}
