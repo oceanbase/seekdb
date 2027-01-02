@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex};
 #[derive(Default)]
 pub struct Directory {
     state: Mutex<HashMap<String, Admission>>,
-    roles: Mutex<HashMap<u32, usize>>,
+    roles: Mutex<HashMap<u32, Arc<usize>>>,
     disconnected: std::sync::Condvar,
 }
 
@@ -38,19 +38,18 @@ pub struct Connection {
 }
 
 impl Connection {
-    // 限额跨数据库共享，绑定登录时的角色 OID。无限制时也计数，以便后续调低上限。
-    pub fn admit_role(&mut self, login: &super::LoginRole) -> bool {
-        if let Some(id) = self.role {
-            return id == login.id;
+    // 一次会话只在登录时占用一个角色名额，切换角色不会重新计数。
+    pub fn admit_role<S, E>(
+        &mut self,
+        id: u32,
+        read: impl FnMut() -> std::result::Result<(super::LoginRole, S), E>,
+    ) -> std::result::Result<Option<(super::LoginRole, S)>, E> {
+        assert!(self.role.is_none());
+        let admitted = self.guard.directory.reserve_role(id, read)?;
+        if admitted.is_some() {
+            self.role = Some(id);
         }
-        let mut roles = self.guard.directory.roles.lock().unwrap();
-        let count = roles.get(&login.id).copied().unwrap_or_default();
-        if !login.superuser && login.connection_limit >= 0 && count as i64 >= login.connection_limit {
-            return false;
-        }
-        roles.insert(login.id, count + 1);
-        self.role = Some(login.id);
-        true
+        Ok(admitted)
     }
 
     pub fn name(&self) -> &str {
@@ -61,13 +60,7 @@ impl Connection {
 impl Drop for Connection {
     fn drop(&mut self) {
         if let Some(id) = self.role {
-            let mut roles = self.guard.directory.roles.lock().unwrap();
-            if let Some(count) = roles.get_mut(&id) {
-                *count -= 1;
-                if *count == 0 {
-                    roles.remove(&id);
-                }
-            }
+            self.guard.directory.release_role(id);
         }
     }
 }
@@ -84,6 +77,44 @@ impl AdmissionGuard {
 }
 
 impl Directory {
+    // 目录读取期间不持锁。每次增减名额都更换该角色的计数对象，即使数量先减后增也能发现。
+    fn reserve_role<S, E>(
+        &self,
+        id: u32,
+        mut read: impl FnMut() -> std::result::Result<(super::LoginRole, S), E>,
+    ) -> std::result::Result<Option<(super::LoginRole, S)>, E> {
+        loop {
+            let observed = self.roles.lock().unwrap().entry(id).or_default().clone();
+            let result = read();
+            let mut roles = self.roles.lock().unwrap();
+            if !roles.get(&id).is_some_and(|now| Arc::ptr_eq(now, &observed)) {
+                continue;
+            }
+            let count = *observed;
+            if count == 0 {
+                roles.remove(&id);
+            }
+            let (role, snapshot) = result?;
+            assert_eq!(role.id, id);
+            if !role.superuser && role.connection_limit >= 0 && count as i64 >= role.connection_limit {
+                return Ok(None);
+            }
+            // 无限制时也计数，以便后续调低上限。
+            roles.insert(id, Arc::new(count + 1));
+            return Ok(Some((role, snapshot)));
+        }
+    }
+
+    fn release_role(&self, id: u32) {
+        let mut roles = self.roles.lock().unwrap();
+        let count = *roles[&id];
+        if count == 1 {
+            roles.remove(&id);
+        } else {
+            roles.insert(id, Arc::new(count - 1));
+        }
+    }
+
     pub fn connect(self: &Arc<Self>, engine: &impl Bootstrap, name: &str) -> Result<Connection> {
         {
             let mut states = self.state.lock().unwrap();
@@ -136,5 +167,42 @@ impl Drop for AdmissionGuard {
         }
         states.remove(&self.name);
         self.directory.disconnected.notify_all();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{super::LoginRole, Directory};
+
+    fn role(limit: i64) -> LoginRole {
+        LoginRole {
+            id: 42,
+            name: "limited".to_owned(),
+            superuser: false,
+            connection_limit: limit,
+            verifier: None,
+        }
+    }
+
+    #[test]
+    fn admission_rechecks_after_release() {
+        let directory = Directory::default();
+        let first = directory.reserve_role(42, || Ok::<_, ()>((role(1), ()))).unwrap();
+        assert!(first.is_some());
+        let mut attempts = 0;
+        let second = directory.reserve_role(42, || {
+            attempts += 1;
+            if attempts == 1 {
+                // 在第二个连接取得上限 1 的快照后，先提交上限 0，再释放唯一的名额。
+                let stale = role(1);
+                directory.release_role(42);
+                Ok::<_, ()>((stale, ()))
+            } else {
+                Ok((role(0), ()))
+            }
+        }).unwrap();
+        assert!(second.is_none());
+        assert_eq!(attempts, 2);
+        assert!(directory.roles.lock().unwrap().is_empty());
     }
 }

@@ -538,19 +538,25 @@ impl Session {
                 result => result?,
             };
             let engine = self.instance.engine();
-            let snapshot = engine.snapshot(None)?;
-            if let Some(LoginRole(login)) = login {
-                // A rename, DROP/CREATE or password change during SCRAM invalidates the challenge.
-                if ClusterCatalog.login_role(&snapshot, &login.name)?.as_ref() != Some(login) {
-                    return Err(sql_error::Diagnostic::error(sql_error::SqlState::INSUFFICIENT_PRIVILEGE,
-                        "login role changed during authentication").into());
-                }
-                if !connection.admit_role(login) {
+            let snapshot = if let Some(LoginRole(login)) = login {
+                let admitted = connection.admit_role(login.id, || -> error::Result<_> {
+                    let snapshot = engine.snapshot(None)?;
+                    let Some(current) = ClusterCatalog.login_role(&snapshot, &login.name)?
+                        .filter(|role| role.matches_identity(login)) else {
+                        return Err(sql_error::Diagnostic::error(sql_error::SqlState::INSUFFICIENT_PRIVILEGE,
+                            "login role changed during authentication").into());
+                    };
+                    Ok((current, snapshot))
+                })?;
+                let Some((current, snapshot)) = admitted else {
                     return Err(sql_error::Diagnostic::error(sql_error::SqlState::TOO_MANY_CONNECTIONS,
                         format!(r#"too many connections for role "{}""#, login.name)).into());
-                }
-                self.settings.set_login(login.id, login.name.clone(), login.superuser);
-            }
+                };
+                self.settings.set_login(current.id, current.name, current.superuser);
+                snapshot
+            } else {
+                engine.snapshot(None)?
+            };
             let defaults = connection.catalog().login_defaults(&snapshot, self.settings.session_user())?;
             for (source, values) in [
                 (variables::Source::Global, defaults.global),

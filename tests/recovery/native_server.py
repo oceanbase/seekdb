@@ -9,6 +9,7 @@ from pathlib import Path
 import os
 import re
 import secrets
+import select
 import signal
 import socket
 import struct
@@ -19,7 +20,7 @@ from threading import Barrier
 from uuid import UUID
 
 import psycopg
-from psycopg.pq import DiagnosticField, ExecStatus, TransactionStatus
+from psycopg.pq import DiagnosticField, ExecStatus, PGconn, PollingStatus, TransactionStatus
 
 from postgres_copy import check_copy_protocol
 
@@ -229,6 +230,42 @@ def run_password_login(binary, work):
             assert cursor.fetchone() == (1,)
 
 
+def check_limit_during_login(admin, port):
+    # 由 libpq 完成正常认证。只在服务端发出 SCRAM 挑战后暂停读取，在线提交新上限。
+    password = secrets.token_hex(16)
+    admin.execute(f"CREATE ROLE mid_login LOGIN CONNECTION LIMIT 0 PASSWORD '{password}'")
+    options = psycopg.conninfo.make_conninfo(host="127.0.0.1", port=port, user="mid_login",
+                                              password=password, dbname="test", sslmode="disable",
+                                              gssencmode="disable")
+    for limit in (1, 0):
+        changed = False
+        conn = PGconn.connect_start(options.encode())
+        try:
+            deadline = time.monotonic() + 10
+            while (state := conn.connect_poll()) in (PollingStatus.READING, PollingStatus.WRITING):
+                read = state == PollingStatus.READING
+                pending = max(0, deadline - time.monotonic())
+                ready, writable, _ = select.select([conn.socket] if read else [],
+                                                   [] if read else [conn.socket], [], pending)
+                assert ready or writable, "authentication timed out"
+                if ready and not changed:
+                    with socket.fromfd(conn.socket, socket.AF_INET, socket.SOCK_STREAM) as peer:
+                        header = peer.recv(9, socket.MSG_PEEK)
+                    if header[:1] == b"R" and header[5:9] == struct.pack("!I", 11):
+                        admin.execute(f"ALTER ROLE mid_login CONNECTION LIMIT {limit}")
+                        changed = True
+            assert changed, "did not observe the SCRAM challenge"
+            if limit:
+                assert state == PollingStatus.OK, conn.error_message
+                assert conn.exec_(b"SELECT current_user").get_value(0, 0) == b"mid_login"
+            else:
+                assert state == PollingStatus.FAILED
+                assert b'too many connections for role "mid_login"' in conn.error_message, conn.error_message
+        finally:
+            conn.finish()
+    admin.execute("DROP ROLE mid_login")
+
+
 def check_role_limits(admin, login):
     password = secrets.token_hex(16)
     admin.execute(f"CREATE ROLE limited LOGIN CONNECTION LIMIT 1 PASSWORD '{password}'")
@@ -315,6 +352,7 @@ def run_role_login(binary, work):
 
     with server(binary, directory, bootstrap, log, stop=signal.SIGTERM) as port:
         with closing(connect(port, bootstrap)) as admin:
+            check_limit_during_login(admin, port)
             check_role_limits(admin, lambda user, password: fresh(port, password, user))
             admin.execute("SET scram_iterations = 8192")
             admin.execute("BEGIN")
