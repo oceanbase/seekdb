@@ -1008,6 +1008,17 @@ impl RowBatch<'_> {
         &mut self,
         visit: impl FnOnce(&[u8], u64, Option<&[u8]>) -> T,
     ) -> Option<Result<T>> {
+        self.next_view(|key, version, row| visit(key, version, row.map(storage_row::RowView::bytes)))
+    }
+
+    /// Keep the immutable owner when projection or overflow assembly
+    /// already built an image. Microblock spans expire on the next pull.
+    #[inline]
+    pub fn next_view<T>(
+        &mut self,
+        visit: impl FnOnce(&[u8], u64, Option<storage_row::RowView<'_>>) -> T,
+    ) -> Option<Result<T>> {
+        use storage_row::RowView;
         let index = self.advance()?;
         let row = &self.cursor.batch.output.rows[index];
         let result = (|| {
@@ -1020,11 +1031,11 @@ impl RowBatch<'_> {
             let framed = self.cursor.plan.selection.framed();
             if framed.is_none() {
                 if let Some(bytes) = row.payload.bytes(source) {
-                    return Ok(visit(key, version, Some(bytes)));
+                    return Ok(visit(key, version, Some(RowView::Borrowed(bytes))));
                 }
             }
             let FrozenTabletData::Value(value) = row.data(self.table, source, framed)? else { unreachable!() };
-            Ok(visit(key, version, Some(&value)))
+            Ok(visit(key, version, Some(RowView::Shared(&value))))
         })();
         if result.is_err() { self.fail(); }
         Some(result)

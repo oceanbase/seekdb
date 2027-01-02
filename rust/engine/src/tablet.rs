@@ -838,8 +838,8 @@ impl TabletScan {
     ) -> Result<Option<T>, Error> {
         use storage_row::RowView;
         self.pull(|candidate, read| match candidate {
-            ScanCandidate::Batch(mut batch) => batch.next_with(|key, version, value| {
-                value.map(|bytes| visit(key, ScanVersion::Committed { version }, RowView::Borrowed(bytes)))
+            ScanCandidate::Batch(mut batch) => batch.next_view(|key, version, value| {
+                value.map(|view| visit(key, ScanVersion::Committed { version }, view))
             }).unwrap().map_err(Error::sstable),
             ScanCandidate::Resolved(row) => Ok(visible_entry(row)
                 .map(|(key, row)| visit(&key, ScanVersion::from_visible(row.version), RowView::Shared(&row.value)))),
