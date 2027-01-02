@@ -36,3 +36,23 @@ SELECT count(doc) AS present, count(path) AS paths, sum(jsonb_path_query_first(d
        sum((scale->>'v')::int * (doc->>'n')::int) AS weighted FROM json_rows;
 COMMIT;
 DROP TABLE json_rows;
+CREATE SEQUENCE js_ord;
+CREATE TABLE js_batch(id int PRIMARY KEY, n int DEFAULT nextval('js_ord'),
+    doc jsonb, spare jsonb DEFAULT '{"unused":1}', path jsonpath DEFAULT '$.n');
+INSERT INTO js_batch(id,doc)
+SELECT i,CASE WHEN i%8=0 THEN NULL ELSE jsonb_build_object('n',i) END
+FROM generate_series(1,131) s(i);
+SELECT count(*) AS total, count(doc) AS present, sum(n) AS ord,
+       sum(jsonb_path_query_first(doc,path)::int) AS extracted,
+       count(*) FILTER(WHERE n <> id OR spare <> '{"unused":1}') AS wrong FROM js_batch;
+BEGIN;
+SAVEPOINT before_bad;
+--error 23505
+INSERT INTO js_batch(id,doc)
+SELECT CASE WHEN i=65 THEN 1 ELSE 200+i END, jsonb_build_array(i)
+FROM generate_series(1,98) s(i);
+ROLLBACK TO before_bad;
+SELECT count(*) AS total, max(id) AS last_id FROM js_batch;
+COMMIT;
+DROP TABLE js_batch;
+DROP SEQUENCE js_ord;
