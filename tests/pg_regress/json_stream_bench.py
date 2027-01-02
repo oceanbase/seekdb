@@ -89,6 +89,23 @@ SELECT jsonb_agg(i ORDER BY i), '$[*]?(@ > 3)'::jsonpath FROM generate_series(1,
     table = "FROM json_stream_sample s, LATERAL JSON_TABLE(s.doc, '{}' COLUMNS (n int PATH '$')) jt"
     if args.workload == "storage":
         setup, queries, _ = storage_workload(args.items)
+    elif args.workload == "first":
+        # Hold document I/O fixed across a length control, terminal
+        # wildcard and a filter that still needs the full visitor.
+        setup += """CREATE TABLE json_stream_members(doc jsonb, path jsonpath);
+INSERT INTO json_stream_members
+SELECT jsonb_build_object('a', jsonb_build_object('n', i)), '$.a.n'::jsonpath
+FROM generate_series(1,2048) s(i);
+"""
+        total = 2048 * 2049 // 2
+        queries = {
+            "length": ("SELECT jsonb_array_length(doc) FROM json_stream_sample", args.items),
+            "wildcard": ("SELECT jsonb_path_query_first(doc, '$[*]') FROM json_stream_sample", 1),
+            "exists": ("SELECT jsonb_path_exists(doc, 'strict $[*]') FROM json_stream_sample", "t"),
+            "filtered": ("SELECT jsonb_path_query_first(doc, path) FROM json_stream_sample", 4),
+            "stored": ("SELECT sum(jsonb_path_query_first(doc, path)::int) FROM json_stream_members", total),
+            "constant": ("SELECT sum(jsonb_path_query_first(doc, '$.a.n')::int) FROM json_stream_members", total),
+        }
     elif args.workload in ("wide", "projection", "batch"):
         # Keep the output and number of visited nodes constant. Only the
         # unselected string grows, by 4 MiB at the default size.
@@ -292,7 +309,7 @@ def main():
     parser.add_argument("--database", required=True, help="libpq connection for an isolated test database")
     parser.add_argument(
         "--workload",
-        choices=("filters", "ranges", "members", "nested", "selectivity", "wide", "projection", "batch", "controls", "chained", "typed", "storage"),
+        choices=("filters", "first", "ranges", "members", "nested", "selectivity", "wide", "projection", "batch", "controls", "chained", "typed", "storage"),
         default="filters",
     )
     parser.add_argument(

@@ -71,7 +71,7 @@ def main():
     parser.add_argument("--sql-cpu", type=int, help="pin only each SQL serving thread to this Linux CPU")
     groups = ("controls", "chained", "projection", "batch")
     parser.add_argument(
-        "--workloads", nargs="+", choices=groups + ("filters", "ranges", "typed", "storage", "committed", "isolated", "entropy"),
+        "--workloads", nargs="+", choices=groups + ("filters", "first", "ranges", "typed", "storage", "committed", "isolated", "entropy"),
         default=groups, help="committed, isolated and entropy create and drop persistent fixtures in test databases",
     )
     args = parser.parse_args()
