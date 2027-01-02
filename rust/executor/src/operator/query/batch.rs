@@ -97,11 +97,24 @@ pub(super) fn projected_scan<R: super::StatementReader>(
                     None => ctx.reader.scan(storage, bounds)?,
                 }),
             };
+            let mut direct = integer.as_ref().filter(|_| control.metrics.is_none());
+            let start = out.len();
             let count = cursor.visit_batch(
                 layout,
                 super::INPUT_BATCH.get(),
                 || control.check().map_err(Into::into),
                 |row| {
+                    // Consume a projected JSON scalar while the source is
+                    // borrowed. After a miss, defer the remaining expressions
+                    // together so that a later row cannot overtake the miss.
+                    if let Some(integer) = direct {
+                        ctx.eval.check_iteration(out.len() - start)?;
+                        if let Some(value) = integer.project(|slot| row.get(slot), ctx.eval)? {
+                            out.push(value);
+                            return Ok(());
+                        }
+                        direct = None;
+                    }
                     for &slot in slots {
                         columns.push(std::mem::replace(&mut row[slot], ScalarValue::NULL));
                     }
