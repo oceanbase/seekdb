@@ -10,7 +10,11 @@ SELECT min(id) AS first_id,count(*) AS n FROM json_groups GROUP BY v ORDER BY mi
 SELECT count(*) AS groups FROM (SELECT DISTINCT v FROM json_groups) s;
 SELECT count(*) AS common FROM (SELECT v FROM json_groups WHERE id IN (1,3,10,16) INTERSECT SELECT v FROM json_groups WHERE id IN (2,4,11,17)) s;
 SELECT count(*) AS remainder FROM (SELECT v FROM json_groups EXCEPT ALL SELECT v FROM json_groups WHERE id IN (1,3,11,16)) s;
+SELECT v FROM json_groups WHERE id=4 INTERSECT ALL SELECT v FROM json_groups WHERE id=3;
+SELECT v FROM json_groups WHERE id IN (16,17,18) EXCEPT ALL SELECT v FROM json_groups WHERE id=17;
 SET enable_hashagg=off;
 SELECT min(id) AS first_id,count(*) AS n FROM json_groups GROUP BY v ORDER BY min(id);
+SELECT v FROM json_groups WHERE id=4 INTERSECT ALL SELECT v FROM json_groups WHERE id=3;
+SELECT v FROM json_groups WHERE id IN (16,17,18) EXCEPT ALL SELECT v FROM json_groups WHERE id=17;
 RESET enable_hashagg;
 DROP TABLE json_groups;
