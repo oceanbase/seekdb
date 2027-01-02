@@ -64,6 +64,23 @@ impl CacheValue for ::sql_types::SqlType {
 // A collision can evict or invalidate an unrelated entry. Lookups always
 // compare the complete key, including the database-scoped tablet.
 pub(crate) fn slot(tablet: TabletId, key: &[u8]) -> u16 {
+    slot_hash(tablet, invalidation_key(tablet, key))
+}
+
+// Attribute DDL changes two keys per column. Group their invalidations
+// by relation so creating a wide table does not evict unrelated builtins.
+// Primary keys pack attnum into the low 16 bits. The name index starts
+// with the complete attrelid. Cache entries still use the full key.
+fn invalidation_key(tablet: TabletId, key: &[u8]) -> &[u8] {
+    let prefix = match Oid(tablet.0 as u32) {
+        oid if oid == Attribute::DEF.oid => size_of::<i64>() - size_of::<i16>(),
+        Attribute::NAME_INDEX => size_of::<i64>(),
+        _ => return key,
+    };
+    key.get(..prefix).unwrap_or(key)
+}
+
+fn slot_hash(tablet: TabletId, key: &[u8]) -> u16 {
     let mut h = DefaultHasher::new();
     (tablet.0, key).hash(&mut h);
     (h.finish() % CAPACITY as u64) as u16
@@ -152,9 +169,10 @@ impl Cache {
         if std::env::var_os("SEEKDB_TEST_BYPASS_CACHE").is_some() {
             return None;
         }
-        let id = slot(tablet, key);
+        let prefix = invalidation_key(tablet, key);
+        let id = slot_hash(tablet, prefix);
         let generation = snapshot.cache_generation(id)?;
-        let position = position(id);
+        let position = position(if prefix.len() == key.len() { id } else { slot_hash(tablet, key) });
         Some(CacheSlot {
             group: &self.groups[position / GROUP_SLOTS],
             snapshot,

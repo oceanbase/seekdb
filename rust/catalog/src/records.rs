@@ -866,7 +866,7 @@ relations! {
         _missing: HiddenBytes, _has_missing: HiddenInt, _virtual: HiddenInt,
     }
     primary 2659 pg_attribute_relid_attnum_index (attrelid, attnum);
-    index 2658 pg_attribute_relid_attnam_index (attrelid, attname) true;
+    index 2658 pg_attribute_relid_attnam_index (attrelid, attname) true as NAME_INDEX;
 
     table TypeDefinition pg_type 1247 false {
         oid: OID, typname: NAME, typnamespace: OID, typtype: CHAR, typrelid: OID,
