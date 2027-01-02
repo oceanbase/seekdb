@@ -704,6 +704,19 @@ fn bounded_reads_preserve_snapshot_versions_and_range_edges_after_reopen() {
     for (snapshot, version) in [(&held, 37), (&db.snapshot(None).unwrap(), 95)] {
         let view = db.read(id, snapshot, None).unwrap();
         for reverse in [false, true] {
+            // Equal inclusive bounds must seek the snapshot, even when the
+            // latest version of this key lives in an earlier microblock.
+            let mut point = view.scan(ScanRange {
+                lower: Bound::Included(b"k"),
+                upper: Bound::Included(b"k"),
+                reverse,
+                limit: 2,
+            }).unwrap();
+            let (key, row) = point.next().unwrap().unwrap();
+            assert_eq!(key, b"k");
+            assert_eq!(&*row.value, values[version]);
+            assert!(point.next().is_none());
+
             let mut expected = [
                 (keys[1022].as_slice(), 1022),
                 (keys[1023].as_slice(), 1023),
