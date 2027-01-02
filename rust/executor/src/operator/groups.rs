@@ -80,7 +80,8 @@ pub(super) fn group_keys(row: &[ScalarValue], keys: &[SortKey]) -> Result<Vec<Sc
 
 /// The private final column sorts false (right) before true (left).
 /// Keep only the current SQL key across pulls, including when LIMIT
-/// requests one row at a time. Every output is an actual left row.
+/// requests one row at a time. ALL repeats the first left row even
+/// when earlier matches consume it. Equal JSONB values can differ in scale.
 pub(super) fn set_op<E: From<Error> + From<MemoryLimit>>(
     child: &mut Pull<'_, E>,
     keys: &[SortKey],
@@ -102,14 +103,17 @@ pub(super) fn set_op<E: From<Error> + From<MemoryLimit>>(
         let mut output = Vec::new();
         for mut row in rows {
             let left = row.pop().ok_or(Error::MissingInput)?.truth().map_err(Error::from)? == values::Truth::True;
-            if !match &previous {
+            let same = match &previous {
                 Some(key) => same_group(key, &row, &bound)?,
                 None => false,
-            } {
-                memory.resize(row_bytes(&row))?;
-                previous = Some(row.clone());
+            };
+            if !same {
                 right = 0;
                 seen_left = false;
+            }
+            if !same || (left && !seen_left) {
+                memory.resize(row_bytes(&row))?;
+                previous = Some(row);
             }
             if !left {
                 right += 1;
@@ -125,7 +129,7 @@ pub(super) fn set_op<E: From<Error> + From<MemoryLimit>>(
             right = right.saturating_sub(1);
             seen_left = true;
             if keep {
-                output.push(row);
+                output.push(previous.as_ref().ok_or(Error::InvalidProgram)?.clone());
             }
         }
         if !output.is_empty() {
