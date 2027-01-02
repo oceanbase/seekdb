@@ -1198,7 +1198,7 @@ impl Reader<'_> {
             }
             let keys = attributes.get(..usize::try_from(entry.indnkeyatts)?).ok_or(Error::InvalidCatalog)?;
             let access = self.index_access(idx.relam, &entry)?;
-            let crate::index_keys::StoredKeys { parts, refs, .. } = self.index_parts(&entry)?;
+            let crate::index_keys::StoredKeys { mut parts, refs, .. } = self.index_parts(&entry)?;
             ensure(entry.indclass == access.class_vector(self, keys, &parts)?)?;
             ensure(entry.indcollation == IndexEntry::collations(keys))?;
             for opclass in access.referenced_classes(&parts) {
@@ -1237,6 +1237,15 @@ impl Reader<'_> {
                         && matches!(entry.indisunique, 0 | 1),
                 )?;
                 let attrs = attributes;
+                // ALTER FUNCTION RENAME keeps the index field name assigned at creation.
+                // Restore it before deriving disambiguating suffixes for later fields.
+                for (part, attr) in parts.iter_mut().zip(&attrs) {
+                    let crate::IndexPart::Expression(expr, _) = part else { continue };
+                    if matches!(expr.value, query::Expr::Call { function: query::Function::Sql { .. }, .. }) {
+                        check_name(&attr.attname)?;
+                        expr.name.to_mut().clone_from(&attr.attname);
+                    }
+                }
                 let mut expected = self.index_attributes(id, rel, &parts)?;
                 for ((attr, key), part) in attrs.iter().zip(&mut expected).zip(&parts) {
                     if matches!(part, crate::IndexPart::Expression(_, _)) {

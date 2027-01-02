@@ -166,6 +166,10 @@ impl<'sql> Command<'sql> {
                 extension::create(ddl, runtime, notices, name, schema, if_absent, env.superuser)?;
                 "CREATE EXTENSION"
             }
+            UpdateExtension(name) => {
+                extension::update(ddl, name)?;
+                "ALTER EXTENSION"
+            }
             DropExtension { name, if_exists, behavior } => {
                 extension::drop(ddl, name, if_exists, behavior, notices)?;
                 "DROP EXTENSION"

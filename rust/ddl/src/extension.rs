@@ -67,6 +67,18 @@ pub(crate) fn create(
     Ok(())
 }
 
+pub(crate) fn update(ddl: &Ddl<'_, impl SchemaChange>, name: &str) -> error::Result<()> {
+    let module = catalog::NATIVE_EXTENSIONS.iter().find(|m| m.name == name)
+        .ok_or_else(sql_error::unsupported)?;
+    if !ddl.execute(|catalog| Ok(catalog.update_extension(module)?))? {
+        return Err(Diagnostic::error(
+            SqlState::UNDEFINED_OBJECT,
+            format!(r#"extension "{name}" does not exist"#),
+        ).into());
+    }
+    Ok(())
+}
+
 fn install(
     ddl: &Ddl<'_, impl SchemaChange>,
     runtime: &(impl Routines + Execution),

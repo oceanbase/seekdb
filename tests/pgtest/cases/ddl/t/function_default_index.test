@@ -12,6 +12,16 @@ CREATE OR REPLACE FUNCTION scale_key(n int, factor int DEFAULT 2) RETURNS int IM
 --error 23505
 INSERT INTO sample VALUES(2);
 SELECT n, scale_key(n) AS k FROM sample ORDER BY n;
+-- Both field names were fixed before the function was renamed.
+ALTER TABLE sample ADD COLUMN scale_key int;
+CREATE INDEX sample_pair ON sample(scale_key(n), scale_key);
+ALTER FUNCTION scale_key(int,int) RENAME TO scaled;
+--kill
+--start
+SELECT attname FROM pg_attribute WHERE attrelid='sample_pair'::regclass AND attnum>0 ORDER BY attnum;
+--error 23505
+INSERT INTO sample(n) VALUES(1);
+ALTER FUNCTION scaled(int,int) RENAME TO scale_key;
 DROP TABLE sample;
 DROP FUNCTION scale_key(int,int);
 CREATE FUNCTION chosen(n int, cutoff int DEFAULT 2) RETURNS boolean IMMUTABLE LANGUAGE sql AS $$SELECT n >= cutoff$$;

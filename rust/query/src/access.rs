@@ -69,6 +69,8 @@ impl Expr {
             _ => return None,
         };
         match *function {
+            // Only the extension wrapper owns a SQL identity and an EXECUTE privilege.
+            Function::Procedure(p) if sql_types::postgres::builtins::procedure::is_extension_kernel(p.oid) => None,
             Function::Procedure(p) | Function::ArrayComparison { procedure: p, .. } => Some(p.oid),
             Function::Sql { oid, .. } => Some(oid),
             Function::CatalogCast { cast, .. } => (cast.function != Oid::INVALID).then_some(cast.function),

@@ -1,5 +1,57 @@
+transactional
+1
 installed
 0
+original	classes	families
+0.5	0	0
+installed
+0
+extversion
+native-gin-2
+exposed_kernels
+0
+granted_score
+1
+prepared_score
+0.375
+prepared_score
+NULL
+prepared_score
+1
+prepared_score
+0
+short_long	long_short	disjoint	high_key
+1	1	0	1
+sparse_dense	dense_sparse	repeated_overlap	no_words
+0.65	0.65	0.75	0
+k	fixed_right	fixed_left	varying
+1	1	0	1
+2	0	1	0
+3	1	0	0
+4	NULL	NULL	NULL
+invalid_pairs
+0
+punctuation	digits	separated	short_word
+0	1	1	0.25
+letter_digit	repeated_digit	word_boundary	digit_suffix
+0	0.75	0.16666667	0.2
+c_score	unicode_score	separated_words
+0.16666667	0.16666667	1
+long_word	long_gap	split_utf8
+1	1	0.42857143
+empty_right	gap_right	gap_left	overlap_right	overlap_left	strict_null
+0	0	0	0.2	0.2	t
+identical	unrelated	folded	boundary
+1	0	1	1
+partial_score	reversed_score	repeated
+0.36363637	0.36363637	1
+accented	non_ascii	empty_score	null_input
+0.5	0	0	t
+score_type	in_range	similarity_empty	null_rhs
+real	t	0	t
+score
+1
+NULL
 relname	amname	opcname	opcintype	opckeytype	atttypid
 test_gin	gin	gin_trgm_ops	25	23	23
 test_gin_body	gin	gin_trgm_ops	25	23	23
@@ -51,13 +103,41 @@ id
 id
 4
 6
+moved_score
+1
+owner_score
+0.375
+same_member
+t
+member_score	unrelated_score
+1	0
+t	rank_score
+Ocean	1
+ocen	0.375
+t	score
+Ocean	0
+abc	1
+ocen	0
+NULL	NULL
+id	score
+2	0.5
+3	0.6666667
 id
 2
 3
 id
 3
 Warnings:
-NOTICE	00000	drop cascades to index test_gin_plain
+NOTICE	00000	drop cascades to 4 other objects
+t
+Ocean
+abc
+ocen
+NULL
+score_indexes
+0
+surviving_score
+0
 remaining
 0
 id

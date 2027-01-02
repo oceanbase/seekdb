@@ -827,7 +827,8 @@ fn procedure(p: &ProcedureSignature) -> Proc {
 }
 
 fn builtin_procedures() -> impl Iterator<Item = Proc> {
-    PROCEDURES.iter().map(procedure).chain([
+    // The extension exports its SQL wrapper. The kernel has no standalone pg_proc entry.
+    PROCEDURES.iter().filter(|p| !procedure::is_extension_kernel(p.oid)).map(procedure).chain([
         (3, "heap_tableam_handler", "2281", 269, 12),
         (330, "bthandler", "2281", 325, 12),
         (331, "hashhandler", "2281", 325, 12),
