@@ -22,3 +22,20 @@ DEALLOCATE bitmap_query;
 RESET plan_cache_mode;
 DROP FUNCTION cost_lines(text);
 DROP TABLE bitmap_items;
+
+-- A finite cost can overflow during rounding. A genuinely overflowing total
+-- must not hide the finite startup cost or the child estimates.
+CREATE TEMP TABLE bitmap_src(k int, n int);
+CREATE INDEX bitmap_src_keys ON bitmap_src(k, n);
+SET enable_seqscan = off;
+SET random_page_cost = '1e307';
+EXPLAIN (FORMAT JSON, COSTS ON, GENERIC_PLAN) SELECT * FROM bitmap_src WHERE k = $1;
+INSERT INTO bitmap_src VALUES (1, 2);
+ANALYZE bitmap_src;
+SET enable_indexscan = off;
+SET random_page_cost = '1e308';
+EXPLAIN (FORMAT JSON, COSTS ON, GENERIC_PLAN) SELECT * FROM bitmap_src WHERE k = $1;
+RESET random_page_cost;
+RESET enable_indexscan;
+RESET enable_seqscan;
+DROP TABLE bitmap_src;
