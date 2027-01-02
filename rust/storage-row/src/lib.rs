@@ -188,13 +188,14 @@ pub fn overlay(base: &[u8], updates: &[u8]) -> Option<Vec<u8>> {
 /// A present field may contain SQL NULL. An absent field remains unfilled.
 pub struct ProjectedRow<'a> {
     columns: &'a [u32],
-    values: Vec<Option<&'a [u8]>>,
+    // A document, a path and both system trailers fit in the scan frame.
+    values: smallvec::SmallVec<[Option<&'a [u8]>; 4]>,
     remaining: usize,
 }
 
 impl<'a> ProjectedRow<'a> {
     pub fn new(columns: &'a [u32]) -> Self {
-        Self { columns, values: vec![None; columns.len()], remaining: columns.len() }
+        Self { columns, values: smallvec::smallvec![None; columns.len()], remaining: columns.len() }
     }
 
     pub fn fill(&mut self, id: u32, field: &'a [u8]) {
@@ -240,7 +241,7 @@ impl<'a> ProjectedRow<'a> {
 
     pub fn encode(self) -> Option<Vec<u8>> {
         let count = (self.columns.len() - self.remaining) as u32;
-        let values = self.values.into_iter().flatten();
+        let values = self.values.iter().flatten().copied();
         let plain = HEADER + values.clone().map(<[u8]>::len).sum::<usize>();
         let mut row = Vec::with_capacity(image_size(plain, count as usize));
         row.extend_from_slice(&FORMAT);
