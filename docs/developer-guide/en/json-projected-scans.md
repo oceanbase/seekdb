@@ -1,12 +1,12 @@
 # Projected JSON scans and encoding
 
-On r250, 14 of the 80 queries reached 80% of PostgreSQL 19 speed.
-All 14 ran at parity or faster. Two were between 60% and 80%.
-The other 64 remain below 60%. The threshold applies to each query.
-The 2,048-row committed JSON_TABLE aggregate reached 78.4% here,
-after 79.5% on r243, 78.1% on r246 and 83.0% on r248. It has not
-consistently met the threshold. The 16,384-row scan below used a
-separate fixture.
+On r256, 15 of the 80 queries reached 80% of PostgreSQL 19 speed.
+Of these, 14 ran at parity or faster. Another 3 were between 60% and 80%.
+The remaining 62 fell below 60%. The threshold applies to each query.
+The 2,048-row committed JSON_TABLE aggregate reached 80.1%
+after 79.5% on r243, 78.1% on r246, 83.0% on r248, 78.4% on r250
+and 85.7% on r255. It has not consistently met the threshold.
+The 16,384-row scan below used a separate fixture.
 
 [Raw measurements, SQL generators and experimental patches](json-projected-scans.json)
 include slower trials and intermediate builds. The original r230 build
@@ -33,6 +33,11 @@ is e083a4a767. Changes in order of dependency were
   item that needs more evaluation returns to the interpreter.
 * ede3260f59 (r250) resolves the permanent system namespace from its
   bootstrap identity. Schema access checks still run.
+* da9287633f (r255) lends the document and optional path to the scan
+  visitor. A declined projection retries the same row on the ordinary
+  decoder. The caller can keep only the resulting SQL values.
+* 64991dbeb9 (r256) shares this path with nested first-item calls.
+  Distinct inner and outer path columns require the decoded row.
 
 ## Reproducing the comparison
 
@@ -48,7 +53,7 @@ or later, including for the older binaries.
 taskset -c 8-13 python3 tests/pg_regress/json_stream_compare.py \
   --psql "$PG/psql" --sql-cpu 7 --rounds 6 \
   --server r230 "$BASE_PID" "$BASE_DSN" \
-  --server r250 "$NEW_PID" "$NEW_DSN" \
+  --server r256 "$NEW_PID" "$NEW_DSN" \
   --server pg "$PG_PID" "$PG_DSN" \
   --workloads selection subtree construction ordering committed storage sparse sparse_tx sparse_insert sparse_dml
 ```
@@ -67,93 +72,197 @@ each rotation set. Small changes are inconclusive.
 
 ## Complete scan matrix
 
-The raw groups allr236, allr238, allr240, allr243, allr246, allr248
-and allr250 each use r230 as the control. Respectively 12, 13, 14, 14,
-14, 15 and 14 queries met the threshold. On r250, 8 medians were
-slower than r230 and 5 had higher CPU medians.
+All full runs compare with r230. The number of queries reaching 80%
+was 12 on r236, 13 on r238, 14 each on r240, r243 and r246, 15 on
+r248, 14 on r250, 15 on r255 and 15 on r256. On r255, four elapsed
+medians rose and all SQL thread CPU medians fell. On r256, the counts
+of higher medians were 7 for elapsed time and 3 for CPU.
 
-| Query | r230 ms | r250 ms | PG ms | Speed | Elapsed change | CPU change | r250 P95 ms | r250 median range (ms) |
+| Query | r230 ms | r256 ms | PG ms | Speed | Elapsed change | CPU change | r256 P95 ms | r256 median range (ms) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `selection-wildcard` | 1.140 | 1.091 | 2.319 | 212.6% | -4.3% | -1.4% | 2.110 | 0.970–1.409 |
-| `selection-stored` | 2.521 | 2.445 | 3.117 | 127.4% | -3.0% | -3.5% | 4.043 | 2.075–3.432 |
-| `selection-dense` | 2.282 | 2.042 | 4.171 | 204.2% | -10.5% | -10.8% | 3.990 | 1.644–2.639 |
-| `selection-rare` | 1.809 | 1.673 | 2.180 | 130.3% | -7.5% | -12.5% | 5.097 | 1.313–2.187 |
-| `selection-empty` | 1.409 | 1.393 | 2.122 | 152.4% | -1.1% | -6.0% | 2.151 | 1.116–2.059 |
-| `subtree-field` | 2.526 | 1.555 | 0.721 | 46.3% | -38.4% | -44.0% | 2.129 | 1.254–1.844 |
-| `subtree-stored` | 3.477 | 1.841 | 0.919 | 49.9% | -47.1% | -51.2% | 2.820 | 1.399–2.237 |
-| `subtree-wildcard` | 2.449 | 1.651 | 0.748 | 45.3% | -32.6% | -37.2% | 2.941 | 1.295–1.950 |
-| `subtree-filter` | 2.573 | 1.820 | 0.852 | 46.8% | -29.3% | -35.4% | 2.700 | 1.508–2.157 |
-| `subtree-nested` | 3.982 | 1.803 | 1.029 | 57.1% | -54.7% | -56.6% | 3.042 | 1.413–2.278 |
-| `construction-integer` | 1.911 | 1.792 | 0.503 | 28.1% | -6.3% | -4.2% | 3.910 | 1.423–2.285 |
-| `construction-object` | 7.093 | 6.672 | 1.924 | 28.8% | -5.9% | -7.1% | 10.415 | 5.816–8.764 |
-| `construction-duplicate` | 10.788 | 10.579 | 4.412 | 41.7% | -1.9% | +1.0% | 16.373 | 9.493–14.850 |
-| `construction-array` | 7.263 | 6.708 | 2.051 | 30.6% | -7.6% | -7.4% | 12.791 | 6.295–11.424 |
-| `ordering-cmp` | 2.642 | 2.361 | 1.224 | 51.8% | -10.6% | -10.7% | 3.743 | 1.862–3.237 |
-| `ordering-equal` | 2.446 | 2.369 | 1.143 | 48.3% | -3.2% | -4.4% | 3.118 | 2.003–2.766 |
-| `ordering-less` | 2.651 | 2.422 | 1.171 | 48.3% | -8.6% | -4.2% | 3.275 | 2.205–2.553 |
-| `ordering-sort` | 3.677 | 3.532 | 3.709 | 105.0% | -4.0% | -5.1% | 4.711 | 3.055–4.403 |
-| `ordering-group` | 3.425 | 3.464 | 1.830 | 52.8% | +1.1% | -1.2% | 4.727 | 3.008–4.014 |
-| `committed-small_id` | 0.605 | 0.615 | 0.296 | 48.1% | +1.8% | -4.1% | 1.216 | 0.438–0.725 |
-| `committed-small_member` | 0.784 | 0.755 | 0.322 | 42.6% | -3.7% | -3.6% | 1.491 | 0.698–0.840 |
-| `committed-small_stored` | 0.743 | 0.703 | 0.318 | 45.2% | -5.5% | -7.3% | 1.025 | 0.567–0.813 |
-| `committed-small_constant` | 0.695 | 0.664 | 0.311 | 46.8% | -4.5% | -4.5% | 1.100 | 0.574–0.887 |
-| `committed-small_table` | 0.720 | 0.675 | 0.367 | 54.3% | -6.2% | -9.2% | 1.478 | 0.564–0.803 |
-| `committed-large_id` | 0.518 | 0.523 | 0.253 | 48.3% | +1.0% | +0.1% | 0.714 | 0.465–0.588 |
-| `committed-large_member` | 2.799 | 1.724 | 2.204 | 127.9% | -38.4% | -45.9% | 2.511 | 1.401–1.996 |
-| `committed-large_stored` | 2.517 | 1.627 | 2.297 | 141.2% | -35.3% | -41.0% | 3.284 | 1.394–1.854 |
-| `committed-large_constant` | 2.867 | 1.818 | 2.382 | 131.0% | -36.6% | -39.2% | 4.147 | 1.466–2.340 |
-| `committed-large_table` | 2.196 | 1.775 | 2.787 | 157.0% | -19.2% | -24.3% | 3.896 | 1.503–2.142 |
-| `committed-unused_id` | 0.611 | 0.597 | 0.280 | 46.9% | -2.3% | -2.3% | 0.938 | 0.452–0.764 |
-| `committed-unused_member` | 0.819 | 0.832 | 0.327 | 39.3% | +1.5% | -2.9% | 5.575 | 0.710–1.021 |
-| `committed-unused_stored` | 0.785 | 0.726 | 0.318 | 43.8% | -7.5% | -6.8% | 1.085 | 0.629–0.826 |
-| `committed-unused_constant` | 0.787 | 0.744 | 0.316 | 42.5% | -5.6% | -10.2% | 3.794 | 0.587–1.103 |
-| `committed-unused_table` | 0.758 | 0.726 | 0.371 | 51.1% | -4.2% | -5.9% | 1.300 | 0.591–0.905 |
-| `committed-many_id` | 2.628 | 2.667 | 0.578 | 21.7% | +1.5% | -0.9% | 3.831 | 2.159–3.517 |
-| `committed-many_member` | 5.151 | 3.240 | 1.064 | 32.8% | -37.1% | -39.3% | 4.470 | 2.737–3.748 |
-| `committed-many_stored` | 6.061 | 3.769 | 1.566 | 41.6% | -37.8% | -40.2% | 5.032 | 3.340–4.498 |
-| `committed-many_constant` | 5.775 | 3.148 | 1.367 | 43.4% | -45.5% | -48.9% | 6.724 | 2.623–4.723 |
-| `committed-many_table` | 10.236 | 3.413 | 2.677 | 78.4% | -66.7% | -68.5% | 5.929 | 2.970–4.573 |
-| `storage-small_id` | 1.929 | 1.514 | 0.396 | 26.1% | -21.5% | -13.7% | 6.301 | 1.385–3.220 |
-| `storage-small_member` | 2.895 | 2.146 | 0.498 | 23.2% | -25.9% | -17.9% | 14.436 | 1.865–5.922 |
-| `storage-small_stored` | 2.422 | 2.062 | 0.520 | 25.2% | -14.9% | -19.2% | 6.508 | 1.593–2.679 |
-| `storage-small_constant` | 2.412 | 2.264 | 0.473 | 20.9% | -6.1% | -15.6% | 4.340 | 1.738–2.707 |
-| `storage-small_table` | 2.368 | 1.924 | 0.548 | 28.5% | -18.7% | -20.1% | 12.379 | 1.643–4.135 |
-| `storage-large_id` | 2.250 | 1.769 | 0.485 | 27.4% | -21.4% | -18.8% | 4.122 | 1.431–2.391 |
-| `storage-large_member` | 2.725 | 2.339 | 2.526 | 108.0% | -14.2% | -21.3% | 6.324 | 1.841–4.268 |
-| `storage-large_stored` | 2.578 | 2.254 | 2.556 | 113.4% | -12.6% | -14.5% | 6.850 | 1.759–3.426 |
-| `storage-large_constant` | 2.695 | 2.131 | 2.506 | 117.6% | -20.9% | -18.6% | 4.140 | 1.703–2.723 |
-| `storage-large_table` | 2.337 | 2.338 | 3.078 | 131.6% | +0.0% | -16.7% | 5.569 | 1.591–3.046 |
-| `storage-unused_id` | 1.867 | 1.631 | 0.386 | 23.7% | -12.6% | -11.0% | 4.709 | 1.370–1.957 |
-| `storage-unused_member` | 2.385 | 1.972 | 0.415 | 21.0% | -17.3% | -18.0% | 4.198 | 1.576–2.696 |
-| `storage-unused_stored` | 2.542 | 2.018 | 0.435 | 21.6% | -20.6% | -20.4% | 6.749 | 1.378–3.451 |
-| `storage-unused_constant` | 2.270 | 1.987 | 0.417 | 21.0% | -12.5% | -18.5% | 4.361 | 1.475–2.405 |
-| `storage-unused_table` | 2.186 | 1.792 | 0.524 | 29.3% | -18.0% | -18.3% | 4.567 | 1.329–2.482 |
-| `storage-many_id` | 4.609 | 4.386 | 0.744 | 17.0% | -4.8% | -3.7% | 13.171 | 3.664–6.922 |
-| `storage-many_member` | 8.400 | 4.782 | 1.183 | 24.7% | -43.1% | -41.6% | 12.383 | 4.126–6.021 |
-| `storage-many_stored` | 9.183 | 5.721 | 1.838 | 32.1% | -37.7% | -43.4% | 10.436 | 4.773–7.896 |
-| `storage-many_constant` | 9.316 | 4.836 | 1.801 | 37.2% | -48.1% | -52.1% | 23.551 | 4.493–19.745 |
-| `storage-many_table` | 14.173 | 4.939 | 3.157 | 63.9% | -65.1% | -72.6% | 14.420 | 4.018–6.075 |
-| `sparse-0_member` | 4.218 | 2.585 | 0.997 | 38.6% | -38.7% | -40.9% | 4.586 | 1.976–2.861 |
-| `sparse-0_stored` | 5.902 | 3.019 | 1.507 | 49.9% | -48.9% | -50.3% | 4.520 | 2.630–3.449 |
-| `sparse-64_member` | 4.917 | 3.120 | 1.267 | 40.6% | -36.5% | -38.9% | 4.049 | 2.692–3.672 |
-| `sparse-64_stored` | 5.841 | 3.811 | 1.900 | 49.9% | -34.8% | -38.1% | 4.976 | 3.149–4.246 |
-| `sparse-256_member` | 5.540 | 3.812 | 2.117 | 55.5% | -31.2% | -34.3% | 6.247 | 3.172–4.717 |
-| `sparse-256_stored` | 7.352 | 4.748 | 2.775 | 58.5% | -35.4% | -37.1% | 6.991 | 4.288–5.470 |
-| `sparse_tx-0_member` | 5.405 | 3.368 | 1.088 | 32.3% | -37.7% | -38.4% | 5.118 | 2.689–3.963 |
-| `sparse_tx-0_stored` | 6.633 | 3.540 | 1.592 | 45.0% | -46.6% | -47.1% | 5.138 | 3.068–4.150 |
-| `sparse_tx-64_member` | 6.710 | 4.858 | 1.338 | 27.5% | -27.6% | -30.7% | 8.108 | 4.114–5.726 |
-| `sparse_tx-64_stored` | 8.350 | 5.825 | 2.034 | 34.9% | -30.2% | -31.3% | 7.600 | 4.819–6.718 |
-| `sparse_tx-256_member` | 10.811 | 8.785 | 2.243 | 25.5% | -18.7% | -20.3% | 12.556 | 7.208–11.254 |
-| `sparse_tx-256_stored` | 11.323 | 9.995 | 2.754 | 27.6% | -11.7% | -13.6% | 14.920 | 7.887–11.761 |
-| `sparse_insert-0` | 17.726 | 18.100 | 7.435 | 41.1% | +2.1% | +2.4% | 35.370 | 15.884–23.277 |
-| `sparse_insert-64` | 26.262 | 24.908 | 9.652 | 38.8% | -5.2% | -2.1% | 49.391 | 21.883–28.364 |
-| `sparse_insert-256` | 45.756 | 46.406 | 14.663 | 31.6% | +1.4% | +0.7% | 76.833 | 42.259–53.374 |
-| `sparse_dml-0_member` | 5.184 | 4.219 | 1.057 | 25.1% | -18.6% | -21.4% | 7.038 | 2.790–5.820 |
-| `sparse_dml-0_stored` | 6.925 | 4.614 | 1.854 | 40.2% | -33.4% | -36.5% | 8.202 | 3.272–6.165 |
-| `sparse_dml-64_member` | 6.040 | 5.630 | 1.260 | 22.4% | -6.8% | +0.9% | 8.432 | 3.004–7.397 |
-| `sparse_dml-64_stored` | 7.568 | 6.331 | 1.853 | 29.3% | -16.4% | -16.8% | 9.517 | 3.718–8.270 |
-| `sparse_dml-256_member` | 5.439 | 3.861 | 2.257 | 58.4% | -29.0% | -31.0% | 29.713 | 3.542–27.297 |
-| `sparse_dml-256_stored` | 6.996 | 5.003 | 2.718 | 54.3% | -28.5% | -34.7% | 27.942 | 4.325–26.602 |
+| `selection-wildcard` | 0.943 | 0.862 | 2.020 | 234.3% | -8.5% | -5.6% | 1.301 | 0.785–0.977 |
+| `selection-stored` | 2.189 | 2.032 | 2.518 | 123.9% | -7.2% | -7.5% | 2.980 | 1.771–2.436 |
+| `selection-dense` | 1.834 | 1.716 | 3.197 | 186.3% | -6.4% | -7.1% | 2.951 | 1.494–2.112 |
+| `selection-rare` | 1.486 | 1.404 | 1.733 | 123.5% | -5.5% | -7.6% | 2.417 | 1.185–1.598 |
+| `selection-empty` | 1.228 | 1.253 | 1.548 | 123.6% | +2.0% | -1.0% | 1.571 | 1.172–1.394 |
+| `subtree-field` | 1.979 | 1.134 | 0.583 | 51.4% | -42.7% | -49.7% | 1.704 | 1.001–1.269 |
+| `subtree-stored` | 3.126 | 1.545 | 0.767 | 49.7% | -50.6% | -53.9% | 3.041 | 1.243–2.733 |
+| `subtree-wildcard` | 2.310 | 1.423 | 0.651 | 45.8% | -38.4% | -40.3% | 4.658 | 1.167–2.806 |
+| `subtree-filter` | 2.602 | 1.648 | 0.799 | 48.4% | -36.6% | -39.8% | 5.223 | 1.301–3.234 |
+| `subtree-nested` | 3.231 | 1.681 | 0.946 | 56.3% | -48.0% | -53.3% | 5.234 | 1.192–2.684 |
+| `construction-integer` | 1.801 | 1.709 | 0.462 | 27.0% | -5.1% | -8.6% | 4.000 | 1.327–2.220 |
+| `construction-object` | 6.152 | 5.708 | 1.756 | 30.8% | -7.2% | -8.2% | 9.963 | 5.228–7.354 |
+| `construction-duplicate` | 9.571 | 9.564 | 4.211 | 44.0% | -0.1% | -0.4% | 12.564 | 8.771–10.994 |
+| `construction-array` | 7.171 | 6.566 | 2.028 | 30.9% | -8.4% | -10.0% | 9.046 | 6.068–8.157 |
+| `ordering-cmp` | 2.620 | 2.292 | 1.136 | 49.5% | -12.5% | -9.4% | 3.543 | 2.074–2.962 |
+| `ordering-equal` | 2.487 | 2.294 | 1.112 | 48.5% | -7.8% | -7.4% | 3.313 | 2.097–2.454 |
+| `ordering-less` | 2.346 | 2.154 | 1.054 | 48.9% | -8.2% | -8.8% | 3.180 | 1.953–2.762 |
+| `ordering-sort` | 3.893 | 3.463 | 4.001 | 115.5% | -11.0% | -7.6% | 6.087 | 2.975–5.612 |
+| `ordering-group` | 3.522 | 3.195 | 1.677 | 52.5% | -9.3% | -12.0% | 7.287 | 2.677–4.999 |
+| `committed-small_id` | 0.606 | 0.618 | 0.309 | 50.0% | +2.0% | +0.9% | 3.217 | 0.495–0.767 |
+| `committed-small_member` | 0.817 | 0.759 | 0.317 | 41.8% | -7.1% | -4.0% | 2.935 | 0.679–0.875 |
+| `committed-small_stored` | 0.760 | 0.717 | 0.348 | 48.5% | -5.7% | -5.9% | 1.548 | 0.628–0.996 |
+| `committed-small_constant` | 0.818 | 0.818 | 0.352 | 43.0% | +0.1% | -1.4% | 2.031 | 0.656–1.367 |
+| `committed-small_table` | 0.801 | 0.756 | 0.436 | 57.7% | -5.6% | -5.1% | 2.073 | 0.610–1.333 |
+| `committed-large_id` | 0.623 | 0.609 | 0.293 | 48.2% | -2.3% | -4.4% | 1.953 | 0.499–0.974 |
+| `committed-large_member` | 3.772 | 2.202 | 2.651 | 120.4% | -41.6% | -44.4% | 10.296 | 1.601–5.756 |
+| `committed-large_stored` | 3.137 | 2.046 | 2.638 | 128.9% | -34.8% | -39.8% | 7.808 | 1.712–3.567 |
+| `committed-large_constant` | 3.157 | 2.012 | 2.703 | 134.3% | -36.3% | -42.5% | 5.638 | 1.556–2.607 |
+| `committed-large_table` | 1.966 | 1.743 | 2.779 | 159.4% | -11.4% | -15.8% | 4.578 | 1.287–2.740 |
+| `committed-unused_id` | 0.592 | 0.585 | 0.296 | 50.7% | -1.2% | -3.7% | 2.047 | 0.483–1.130 |
+| `committed-unused_member` | 0.812 | 0.807 | 0.315 | 39.1% | -0.6% | -3.3% | 3.498 | 0.715–2.393 |
+| `committed-unused_stored` | 0.801 | 0.767 | 0.346 | 45.2% | -4.3% | -1.4% | 2.951 | 0.643–1.694 |
+| `committed-unused_constant` | 0.781 | 0.764 | 0.378 | 49.5% | -2.2% | -6.6% | 3.250 | 0.650–1.497 |
+| `committed-unused_table` | 0.769 | 0.725 | 0.403 | 55.6% | -5.8% | -11.9% | 2.451 | 0.614–1.191 |
+| `committed-many_id` | 2.811 | 2.649 | 0.598 | 22.6% | -5.8% | -3.6% | 4.383 | 2.123–3.936 |
+| `committed-many_member` | 6.160 | 3.282 | 1.141 | 34.8% | -46.7% | -45.3% | 6.574 | 2.841–4.464 |
+| `committed-many_stored` | 7.004 | 3.907 | 1.729 | 44.2% | -44.2% | -48.1% | 11.847 | 3.246–6.387 |
+| `committed-many_constant` | 5.936 | 2.929 | 1.391 | 47.5% | -50.6% | -52.4% | 3.881 | 2.704–3.549 |
+| `committed-many_table` | 10.099 | 3.207 | 2.568 | 80.1% | -68.2% | -71.0% | 7.240 | 2.818–4.012 |
+| `storage-small_id` | 1.953 | 1.796 | 0.417 | 23.2% | -8.0% | -13.0% | 6.251 | 1.398–3.518 |
+| `storage-small_member` | 2.545 | 2.254 | 0.453 | 20.1% | -11.5% | -17.9% | 4.835 | 1.923–2.501 |
+| `storage-small_stored` | 2.175 | 1.797 | 0.464 | 25.8% | -17.4% | -21.3% | 3.925 | 1.590–2.421 |
+| `storage-small_constant` | 2.512 | 1.944 | 0.470 | 24.2% | -22.6% | -18.9% | 3.971 | 1.479–2.708 |
+| `storage-small_table` | 1.972 | 1.987 | 0.450 | 22.6% | +0.8% | -18.8% | 3.964 | 1.358–2.495 |
+| `storage-large_id` | 1.715 | 1.551 | 0.365 | 23.5% | -9.6% | -14.3% | 4.211 | 1.178–1.863 |
+| `storage-large_member` | 2.585 | 2.121 | 2.363 | 111.4% | -17.9% | -17.7% | 4.622 | 2.016–2.840 |
+| `storage-large_stored` | 2.410 | 1.993 | 2.383 | 119.6% | -17.3% | -17.6% | 6.591 | 1.868–2.555 |
+| `storage-large_constant` | 2.459 | 1.925 | 2.368 | 123.0% | -21.7% | -22.0% | 3.953 | 1.582–2.653 |
+| `storage-large_table` | 2.494 | 2.291 | 3.093 | 135.0% | -8.1% | -19.7% | 5.501 | 1.588–3.074 |
+| `storage-unused_id` | 2.170 | 1.749 | 0.480 | 27.4% | -19.4% | -14.2% | 8.736 | 1.273–3.222 |
+| `storage-unused_member` | 2.705 | 2.230 | 0.487 | 21.8% | -17.6% | -23.2% | 8.255 | 1.503–4.979 |
+| `storage-unused_stored` | 2.369 | 2.069 | 0.453 | 21.9% | -12.7% | -26.0% | 10.524 | 1.446–4.081 |
+| `storage-unused_constant` | 2.175 | 1.856 | 0.427 | 23.0% | -14.7% | -18.4% | 5.541 | 1.318–2.935 |
+| `storage-unused_table` | 2.059 | 1.804 | 0.494 | 27.4% | -12.4% | -12.4% | 4.794 | 1.534–2.244 |
+| `storage-many_id` | 3.723 | 3.813 | 0.669 | 17.5% | +2.4% | -3.7% | 6.726 | 3.392–4.496 |
+| `storage-many_member` | 7.921 | 4.276 | 1.146 | 26.8% | -46.0% | -46.0% | 8.155 | 3.338–6.035 |
+| `storage-many_stored` | 9.023 | 4.760 | 1.811 | 38.0% | -47.2% | -52.9% | 12.105 | 4.113–7.323 |
+| `storage-many_constant` | 8.455 | 4.445 | 1.699 | 38.2% | -47.4% | -50.6% | 17.948 | 3.450–7.686 |
+| `storage-many_table` | 13.647 | 4.535 | 3.060 | 67.5% | -66.8% | -73.0% | 10.485 | 3.832–7.777 |
+| `sparse-0_member` | 3.895 | 2.200 | 0.879 | 39.9% | -43.5% | -46.7% | 3.127 | 1.712–2.403 |
+| `sparse-0_stored` | 5.460 | 2.956 | 1.472 | 49.8% | -45.9% | -48.2% | 4.244 | 2.756–3.090 |
+| `sparse-64_member` | 5.097 | 2.880 | 1.291 | 44.8% | -43.5% | -44.3% | 4.411 | 2.175–3.864 |
+| `sparse-64_stored` | 6.068 | 3.224 | 1.917 | 59.5% | -46.9% | -45.4% | 4.906 | 2.570–4.253 |
+| `sparse-256_member` | 5.723 | 3.597 | 2.212 | 61.5% | -37.2% | -41.4% | 5.236 | 3.209–4.469 |
+| `sparse-256_stored` | 7.591 | 4.252 | 2.910 | 68.4% | -44.0% | -44.2% | 6.421 | 3.754–4.702 |
+| `sparse_tx-0_member` | 5.707 | 3.309 | 1.071 | 32.4% | -42.0% | -46.4% | 6.594 | 2.512–4.239 |
+| `sparse_tx-0_stored` | 6.230 | 3.590 | 1.533 | 42.7% | -42.4% | -47.1% | 5.415 | 2.985–4.233 |
+| `sparse_tx-64_member` | 6.549 | 4.432 | 1.410 | 31.8% | -32.3% | -34.0% | 6.760 | 4.008–4.895 |
+| `sparse_tx-64_stored` | 7.899 | 4.916 | 1.926 | 39.2% | -37.8% | -38.1% | 8.694 | 4.332–7.581 |
+| `sparse_tx-256_member` | 10.214 | 7.797 | 2.134 | 27.4% | -23.7% | -24.6% | 11.663 | 7.069–11.060 |
+| `sparse_tx-256_stored` | 10.768 | 7.733 | 2.684 | 34.7% | -28.2% | -28.5% | 12.744 | 7.161–12.016 |
+| `sparse_insert-0` | 18.184 | 18.101 | 7.698 | 42.5% | -0.5% | -5.0% | 32.480 | 14.704–29.730 |
+| `sparse_insert-64` | 23.125 | 22.690 | 8.532 | 37.6% | -1.9% | -3.5% | 55.088 | 20.413–25.388 |
+| `sparse_insert-256` | 42.969 | 40.868 | 14.265 | 34.9% | -4.9% | -2.1% | 85.280 | 37.784–47.125 |
+| `sparse_dml-0_member` | 5.608 | 2.540 | 1.001 | 39.4% | -54.7% | -57.9% | 8.029 | 2.029–5.145 |
+| `sparse_dml-0_stored` | 6.251 | 3.758 | 1.631 | 43.4% | -39.9% | -39.3% | 7.120 | 2.654–6.239 |
+| `sparse_dml-64_member` | 6.327 | 5.025 | 1.261 | 25.1% | -20.6% | -19.7% | 9.772 | 2.535–8.811 |
+| `sparse_dml-64_stored` | 8.054 | 6.127 | 1.954 | 31.9% | -23.9% | -30.6% | 9.741 | 2.854–8.645 |
+| `sparse_dml-256_member` | 6.177 | 14.303 | 2.351 | 16.4% | +131.5% | +136.7% | 33.538 | 3.439–31.974 |
+| `sparse_dml-256_stored` | 7.543 | 14.559 | 2.908 | 20.0% | +93.0% | +101.8% | 36.353 | 3.595–34.541 |
+
+## Borrowed document and path columns
+
+Use `--workloads scan subtree committed --rounds 6` with r250, a
+candidate and PG. The slicer251 prototype missed the generation
+trailer appended to the column list. The slicer253 version excludes
+it when binding document slots and still validates the full input.
+The slicer254 version extends that projection to root JSON_TABLE.
+The slicer255 version also accepts a path column. Its four 16,384-row
+JSON scans took 8.4% to 11.1% less time, but 18 of the 30 elapsed
+medians rose. The archive retains all five experiments.
+
+The slicer256 group below compares the combined changes with r250.
+The long stored-path scan took 15.1% less time. The integer control
+rose 0.8%. The independent nestedr256 group isolates the last change
+against r255 with `--workloads subtree --rounds 6`. The five CPU
+medians fell 0.6% to 5.4%. Filter elapsed time rose 0.6%. Changes
+this small may reflect host noise.
+
+| Query | r250 ms | r256 ms | PG ms | Speed | Elapsed change | CPU change | r256 P95 ms | r256 median range (ms) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `scan-many_id` | 9.514 | 9.591 | 1.525 | 15.9% | +0.8% | +1.5% | 12.343 | 9.015–10.918 |
+| `scan-many_member` | 11.460 | 10.269 | 3.824 | 37.2% | -10.4% | -9.5% | 12.913 | 9.707–11.097 |
+| `scan-many_stored` | 16.288 | 13.823 | 7.693 | 55.7% | -15.1% | -16.1% | 16.733 | 13.127–14.938 |
+| `scan-many_constant` | 12.195 | 11.530 | 6.960 | 60.4% | -5.5% | -7.6% | 15.737 | 10.515–13.835 |
+| `scan-many_table` | 11.756 | 10.780 | 14.409 | 133.7% | -8.3% | -7.7% | 14.909 | 9.943–13.506 |
+| `subtree-field` | 1.221 | 1.170 | 0.602 | 51.5% | -4.2% | -6.0% | 2.025 | 0.919–1.339 |
+| `subtree-stored` | 1.665 | 1.510 | 0.749 | 49.6% | -9.3% | -9.1% | 3.007 | 1.316–2.508 |
+| `subtree-wildcard` | 1.466 | 1.359 | 0.670 | 49.3% | -7.3% | -7.1% | 2.665 | 1.213–2.205 |
+| `subtree-filter` | 1.753 | 1.694 | 0.763 | 45.0% | -3.4% | +0.1% | 2.650 | 1.360–1.915 |
+| `subtree-nested` | 1.552 | 1.584 | 0.840 | 53.0% | +2.0% | +0.1% | 2.769 | 1.281–2.058 |
+| `committed-small_id` | 0.533 | 0.539 | 0.234 | 43.4% | +1.1% | +0.7% | 0.919 | 0.465–0.612 |
+| `committed-small_member` | 0.672 | 0.660 | 0.250 | 37.8% | -1.8% | +0.0% | 0.968 | 0.618–0.719 |
+| `committed-small_stored` | 0.621 | 0.612 | 0.250 | 40.8% | -1.5% | -1.7% | 0.961 | 0.544–0.702 |
+| `committed-small_constant` | 0.630 | 0.624 | 0.236 | 37.8% | -0.9% | -0.8% | 0.892 | 0.537–0.820 |
+| `committed-small_table` | 0.626 | 0.624 | 0.304 | 48.7% | -0.4% | +0.1% | 0.820 | 0.578–0.691 |
+| `committed-large_id` | 0.542 | 0.536 | 0.226 | 42.2% | -1.2% | -1.1% | 1.225 | 0.498–0.623 |
+| `committed-large_member` | 1.600 | 1.591 | 2.118 | 133.1% | -0.6% | -0.8% | 2.134 | 1.338–1.753 |
+| `committed-large_stored` | 1.514 | 1.415 | 1.964 | 138.8% | -6.5% | -4.5% | 2.303 | 1.200–1.562 |
+| `committed-large_constant` | 1.496 | 1.462 | 2.104 | 143.9% | -2.2% | -1.6% | 2.767 | 1.327–1.812 |
+| `committed-large_table` | 1.582 | 1.573 | 2.549 | 162.1% | -0.6% | +2.8% | 2.170 | 1.112–1.813 |
+| `committed-unused_id` | 0.494 | 0.481 | 0.211 | 43.8% | -2.5% | +0.5% | 0.792 | 0.465–0.557 |
+| `committed-unused_member` | 0.665 | 0.657 | 0.239 | 36.4% | -1.2% | -0.7% | 1.567 | 0.585–1.208 |
+| `committed-unused_stored` | 0.606 | 0.628 | 0.222 | 35.4% | +3.6% | +0.8% | 0.885 | 0.527–0.695 |
+| `committed-unused_constant` | 0.655 | 0.617 | 0.234 | 37.8% | -5.7% | -5.5% | 0.982 | 0.539–0.688 |
+| `committed-unused_table` | 0.589 | 0.566 | 0.256 | 45.3% | -3.9% | -2.7% | 0.893 | 0.476–0.668 |
+| `committed-many_id` | 2.058 | 2.035 | 0.364 | 17.9% | -1.1% | +0.2% | 2.967 | 1.935–2.645 |
+| `committed-many_member` | 2.699 | 2.589 | 0.829 | 32.0% | -4.1% | -2.8% | 3.786 | 2.276–3.078 |
+| `committed-many_stored` | 3.492 | 3.339 | 1.310 | 39.2% | -4.4% | -5.2% | 4.939 | 3.015–3.803 |
+| `committed-many_constant` | 2.939 | 2.777 | 1.183 | 42.6% | -5.5% | -3.0% | 4.029 | 2.315–3.279 |
+| `committed-many_table` | 3.016 | 2.854 | 2.191 | 76.8% | -5.4% | -5.9% | 4.496 | 2.538–3.242 |
+
+| Query | r255 ms | r256 ms | PG ms | Speed | Elapsed change | CPU change | r256 P95 ms | r256 median range (ms) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `subtree-field` | 1.122 | 1.068 | 0.590 | 55.2% | -4.8% | -5.4% | 2.033 | 0.959–1.633 |
+| `subtree-stored` | 1.420 | 1.376 | 0.706 | 51.3% | -3.1% | -0.6% | 2.242 | 1.192–1.875 |
+| `subtree-wildcard` | 1.314 | 1.294 | 0.619 | 47.8% | -1.6% | -3.3% | 2.055 | 1.171–1.864 |
+| `subtree-filter` | 1.640 | 1.649 | 0.804 | 48.7% | +0.6% | -2.9% | 3.212 | 1.431–2.056 |
+| `subtree-nested` | 1.503 | 1.446 | 0.913 | 63.2% | -3.8% | -3.5% | 5.061 | 1.283–1.876 |
+
+The single-thread r255 sampling runs used 1,400 sums of
+`jsonb_path_query_first(doc,path)::int` over 2,048 rows. With committed
+data, samples included SSTable projection and decompression. With
+transaction-local inserts, samples included version selection and
+column validation on resident row images. Both samples reached the
+borrowed path. No result from sampling contributes to the timings.
+
+## Intermittent wide-row slowdown
+
+Three r256 runs in allr256 took 24.5 to 30.9 ms of median SQL thread
+CPU for sparse_dml-256_member. The other three took 3.2 to 3.5 ms.
+One r230 run also reached 29.2 ms. The full matrix keeps these runs,
+including the 131.5% and 93.0% elapsed increases for the two wide reads.
+Running only `--workloads sparse_dml --rounds 6` on fresh databases
+gave the dmlr256 and lastr256 comparisons below. Their results do
+not replace the full run.
+
+To sample the slow state, replay the full workloads in the listed order.
+After three consecutive 256-column member reads with a median above
+16 ms of thread CPU, keep the same transaction and repeat that sum 120
+times. Check every sum against 2,098,176. Sample the client thread with
+`perf record -e cpu-clock:u -F 499 --call-graph dwarf,16384 -t "$TID" -- sleep 2`.
+In two captures (774 and 945 samples) Zstd sequence decompression alone
+accounted for 35.4% and 30.2% of samples. These are separate diagnostic
+runs and contribute no timings to the matrix.
+
+| Query | r230 ms | r256 ms | PG ms | Speed | Elapsed change | CPU change | r256 P95 ms | r256 median range (ms) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `sparse_dml-0_member` | 3.557 | 1.963 | 0.855 | 43.5% | -44.8% | -47.6% | 3.035 | 1.810–2.459 |
+| `sparse_dml-0_stored` | 4.636 | 2.571 | 1.313 | 51.1% | -44.5% | -47.1% | 3.431 | 2.327–3.056 |
+| `sparse_dml-64_member` | 3.943 | 2.339 | 1.130 | 48.3% | -40.7% | -44.3% | 3.319 | 1.986–2.897 |
+| `sparse_dml-64_stored` | 5.562 | 2.990 | 1.674 | 56.0% | -46.2% | -47.5% | 4.350 | 2.773–3.516 |
+| `sparse_dml-256_member` | 4.999 | 3.384 | 2.073 | 61.3% | -32.3% | -33.7% | 4.418 | 3.042–4.080 |
+| `sparse_dml-256_stored` | 6.231 | 3.651 | 2.515 | 68.9% | -41.4% | -43.2% | 4.935 | 3.417–4.196 |
+
+| Query | r255 ms | r256 ms | PG ms | Speed | Elapsed change | CPU change | r256 P95 ms | r256 median range (ms) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `sparse_dml-0_member` | 2.046 | 2.000 | 0.901 | 45.0% | -2.2% | -0.9% | 3.193 | 1.548–2.852 |
+| `sparse_dml-0_stored` | 2.706 | 2.749 | 1.375 | 50.0% | +1.6% | -2.0% | 3.908 | 2.202–3.795 |
+| `sparse_dml-64_member` | 2.183 | 2.096 | 1.048 | 50.0% | -4.0% | -2.6% | 3.272 | 1.841–3.239 |
+| `sparse_dml-64_stored` | 3.351 | 3.220 | 1.788 | 55.5% | -3.9% | -6.6% | 5.144 | 2.239–3.871 |
+| `sparse_dml-256_member` | 4.130 | 3.720 | 2.764 | 74.3% | -9.9% | -9.9% | 6.390 | 2.925–4.904 |
+| `sparse_dml-256_stored` | 3.784 | 3.763 | 2.538 | 67.4% | -0.5% | -1.4% | 5.257 | 3.203–4.820 |
 
 ## Transaction-local catalog reads
 
@@ -309,7 +418,8 @@ The r242 trial was an allocator experiment only.
 
 ## Verification
 
-The r240, r243, r244, r246, r248 and r250 Release CI schedules passed 115 tests
+The r240, r243, r244, r246, r248, r250, r255 and r256 Release CI schedules
+passed 115 tests
 including the nine JSON suites. A previous r236 run lost its server
 after 35 tests with UnregisteredTablet(70377334112257) in a storage
 maintenance worker. The remaining connections failed. A fresh r236
@@ -318,7 +428,13 @@ replaying database.sql on r230 and r238 did not reproduce the failure.
 The cause remains open.
 
 Sixteen schema, cache invalidation and name resolution pgtests passed on r250.
-The r248 Rust selections passed 35 tests. Clippy finished with warnings.
+The r255 Rust selections passed 38 expression, JSON and value tests and
+145 storage, transaction and engine tests. The 38 tests passed again
+on r256. Clippy finished with warnings. The columnSQL and chainSQL
+fixtures compare path order, defaults, nulls, shared and distinct paths
+and savepoint recovery with PG19. Selecting the last wildcard item
+instead of the first returned 7 in place of 5 and failed the focused test.
+The restored source passed.
 The architecture check initially reported an exposed JSON node type
 and a build that overlapped an API change. After replacing the exposed
 type with row accessors, all 52 public APIs passed on a stable tree.

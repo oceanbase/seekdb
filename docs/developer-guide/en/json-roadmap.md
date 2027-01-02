@@ -2683,7 +2683,7 @@ existing pg024 failure. The external pipeline remains pending.
 
 [Projected scans and encoding](json-projected-scans.md) covers the
 later 16,384-row controls, the full scan matrix, JSONB encoding and
-the remaining performance gaps through r250.
+the remaining performance gaps through r256.
 
 ### SQL/JSON response handling
 
