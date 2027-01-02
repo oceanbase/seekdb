@@ -819,7 +819,7 @@ impl<'s, 'p> Resolver<'s, 'p> {
             reader: self.reader,
             class,
             name: TableName { schema: &ns.nspname, table: &name },
-        }.open_for_write(self.path).map(|table| (table, owner))
+        }.open_for_write(self).map(|table| (table, owner))
     }
 
     /// A stored definition already resolved the object on the catalog snapshot.
@@ -1100,8 +1100,18 @@ impl<'n> ResolvedRelation<'_, 'n> {
     /// Use the catalog snapshot acquired after the write lock. If DDL
     /// committed while this writer waited, both triggers and procedure
     /// definitions must come from the updated snapshot.
-    pub fn open_for_write(&self, path: SearchPath<'_>) -> Result<Relation> {
+    pub fn open_for_write(&self, data: Resolver<'_, '_>) -> Result<Relation> {
+        let path = data.path;
         let mut table = self.open_with(Some(path))?;
+        // A writer cannot use a retired key root. Reading the replacement
+        // under an older snapshot would silently miss every rewritten row.
+        if data.reader.snapshot.version() < self.reader.snapshot.version() {
+            for leaf in table.leaves() {
+                if leaf.prior_primary_root(data.reader)?.is_some() {
+                    return Err(Error::Transaction(error::transaction::Failure::StaleWrite));
+                }
+            }
+        }
         if self.class.relhastriggers != 0 {
             table.triggers = Some(self.trigger_descriptors(path, table.codec().columns())?.into());
         }

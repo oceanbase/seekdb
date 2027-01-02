@@ -129,6 +129,29 @@ COMMIT;
 --switch default
 SELECT id AS published FROM handoff WHERE k=13;
 DROP TABLE handoff;
+
+-- A clustered partition key shares storage with the row. A pinned reader
+-- sees the pre-rebuild heap, both directly and through the parent.
+CREATE TABLE ledger(k int PRIMARY KEY, v int) PARTITION BY RANGE(k);
+CREATE TABLE ledger_leaf PARTITION OF ledger DEFAULT;
+INSERT INTO ledger VALUES (1,10);
+--switch waiter
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+SELECT id FROM keyed WHERE id=1;
+--switch default
+BEGIN;
+UPDATE ledger SET v=11 WHERE k=1;
+REINDEX INDEX ledger_leaf_pkey;
+COMMIT;
+--switch waiter
+SELECT k,v FROM ledger_leaf;
+SELECT k,v FROM ledger;
+--error 40001
+UPDATE ledger SET v=12 WHERE k=1;
+ROLLBACK;
+SELECT k,v FROM ledger;
+--switch default
+DROP TABLE ledger;
 --disconnect waiter
 --disconnect observer
 DROP TABLE keyed;

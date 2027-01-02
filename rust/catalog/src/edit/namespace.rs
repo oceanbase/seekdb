@@ -183,9 +183,11 @@ impl CatalogEdit<'_> {
         }
 
         let (_, index) = self.index_target(name)?;
-        require_secondary(&index)?;
         let read = self.writer().read;
         let owner = read.require::<Class>(index.indrelid)?;
+        if owner.relkind != "r" || owner.relispartition == 0 {
+            require_secondary(&index)?;
+        }
         let mode = ObjectLockMode::AccessExclusive;
         let root = self.lock_with_privilege(
             TableName { schema: name.schema, table: &owner.relname },
@@ -194,9 +196,14 @@ impl CatalogEdit<'_> {
             Error::RelationPermission("table", _) => Error::RelationPermission("index", name.table.into()),
             other => other,
         })?;
+        if root.oid != index.indrelid {
+            return Err(Error::IndexNotFound);
+        }
         if root.relkind != "p" {
+            if root.relispartition == 0 { require_secondary(&index)?; }
             return Ok(vec![(self.open_locked(root, name.schema)?, index.indexrelid)]);
         }
+        require_secondary(&index)?;
 
         let tables = self.lock_hierarchy_with(root, mode, |_| Ok(()))?;
         let mut leaves = std::collections::BTreeMap::new();
