@@ -31,6 +31,25 @@ from json_gin_compare import PostgresSession, Session
 from json_stream_bench import default_items, storage_workload, workload
 
 
+def selection_workload():
+    """Read and filter a stored array of objects, then consume a selected member."""
+    rows, items = 32, 256
+    doc = json.dumps([{"n": i, "tag": "sale"} for i in range(items)])
+    setup = f"""BEGIN;
+CREATE TABLE json_selection(doc jsonb, path jsonpath);
+INSERT INTO json_selection SELECT '{doc}'::jsonb, '$[*]?(@.n >= 128)'::jsonpath
+FROM generate_series(1,{rows}) s(i);
+"""
+    queries = {
+        "wildcard": ("SELECT sum((jsonb_path_query_array(doc,'$[*]')->127->>'n')::int) FROM json_selection", rows * 127),
+        "stored": ("SELECT sum((jsonb_path_query_array(doc,path)->0->>'n')::int) FROM json_selection", rows * 128),
+        "dense": ("SELECT sum((jsonb_path_query_array(doc,'$[*]?(@.n > 0)')->128->>'n')::int) FROM json_selection", rows * 129),
+        "rare": ("SELECT sum((jsonb_path_query_array(doc,'$[*]?(@.n == 254)')->0->>'n')::int) FROM json_selection", rows * 254),
+        "empty": ("SELECT sum(jsonb_array_length(jsonb_path_query_array(doc,'$[*]?(@.n < 0)'))) FROM json_selection", 0),
+    }
+    return setup, queries, "DROP TABLE json_selection;"
+
+
 def subtree_workload():
     """Consume binary subtrees through a second path or field lookup."""
     n = 512
@@ -172,8 +191,10 @@ def compare(sessions, workloads, rounds):
             setup += "SET LOCAL work_mem = '64kB';"
             if group == "sparse_dml":
                 cleanup += drop
-        elif group in ("committed", "isolated", "entropy", "sparse", "ordering", "construction", "subtree"):
-            if group == "subtree":
+        elif group in ("committed", "isolated", "entropy", "sparse", "ordering", "construction", "subtree", "selection"):
+            if group == "selection":
+                setup, queries, drop = selection_workload()
+            elif group == "subtree":
                 setup, queries, drop = subtree_workload()
             elif group == "construction":
                 setup, queries, drop = construction_workload()
@@ -217,8 +238,8 @@ def main():
     parser.add_argument("--sql-cpu", type=int, help="pin only each SQL serving thread to this Linux CPU")
     groups = ("controls", "chained", "projection", "batch")
     parser.add_argument(
-        "--workloads", nargs="+", choices=groups + ("filters", "first", "ranges", "typed", "storage", "committed", "isolated", "entropy", "sparse", "sparse_tx", "sparse_dml", "sparse_insert", "ordering", "construction", "subtree"),
-        default=groups, help="committed, isolated, entropy, ordering, construction, subtree, sparse and sparse_dml create and drop persistent fixtures in test databases",
+        "--workloads", nargs="+", choices=groups + ("filters", "first", "ranges", "typed", "storage", "committed", "isolated", "entropy", "sparse", "sparse_tx", "sparse_dml", "sparse_insert", "ordering", "construction", "subtree", "selection"),
+        default=groups, help="committed, isolated, entropy, ordering, construction, subtree, selection, sparse and sparse_dml create and drop persistent fixtures in test databases",
     )
     args = parser.parse_args()
     labels, pids, _ = zip(*args.server)
