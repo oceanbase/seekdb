@@ -641,11 +641,9 @@ impl RowCodec {
     ) -> Result<Option<u32>, Error> {
         let mut slot = 0;
         let emit = |id: u32, bytes: Option<&[u8]>| {
-            while self.columns.get(slot)?.id < u64::from(id) {
-                slot += 1;
-            }
-            if self.columns.get(slot)?.id != u64::from(id) {
-                return None;
+            let id = u64::from(id);
+            if self.columns.get(slot)?.id != id {
+                slot += self.columns[slot..].binary_search_by_key(&id, |c| c.id).ok()?;
             }
             write(slot, self.layout.column(slot)?, bytes)?;
             slot += 1;

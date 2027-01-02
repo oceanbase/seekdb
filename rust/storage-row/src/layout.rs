@@ -250,8 +250,7 @@ impl Layout {
         if generation > self.generation {
             return None;
         }
-        for c in &self.columns[1..] {
-            if projected && !selection.includes(c.id) { continue; }
+        let mut visit = |c: &'a Column, selected: bool| {
             let value = if c.present(generation) {
                 let (id, value) = next()?;
                 if id != c.id || !c.accepts(value) {
@@ -261,8 +260,34 @@ impl Layout {
             } else {
                 c.missing.as_deref()
             };
-            if c.present(self.generation) && selection.includes(c.id) {
+            if selected && c.present(self.generation) {
                 emit(c.id, value)?;
+            }
+            Some(())
+        };
+        let mut columns = &self.columns[1..];
+        // A projected source has already omitted the other fields. Jump
+        // over gaps in physical ID order, consuming a repeated ID only once.
+        // Complete images still require validation of every stored field.
+        if let (true, Selection::Only(ids)) = (projected, selection) {
+            if ids.is_sorted() {
+                for &id in ids {
+                    if columns.first().is_some_and(|c| c.id < id) {
+                        columns = &columns[columns.partition_point(|c| c.id < id)..];
+                    }
+                    let Some((c, rest)) = columns.split_first() else { break };
+                    if c.id == id {
+                        visit(c, true)?;
+                        columns = rest;
+                    }
+                }
+                return Some(());
+            }
+        }
+        for c in columns {
+            let selected = selection.includes(c.id);
+            if !projected || selected {
+                visit(c, selected)?;
             }
         }
         Some(())
