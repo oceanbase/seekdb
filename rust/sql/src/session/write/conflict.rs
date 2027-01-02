@@ -208,8 +208,16 @@ impl Conflict {
         let mut arbiters = Vec::new();
         let mut partial = false;
         match target {
+            ConflictTarget::Constraint(name) if table.is_partitioned() => {
+                let parent = access.resolver()?.partition_constraint_arbiter(table, name)?;
+                let catalog::PartitionArbiter::Immediate { slots, targets, nulls_not_distinct } = parent else {
+                    return Err(crate::diagnostic::deferred_constraint(table, name));
+                };
+                keys = slots;
+                arbiters = targets;
+                partition_nulls = nulls_not_distinct;
+            }
             ConflictTarget::Constraint(name) => {
-                if table.is_partitioned() { return Err(sql_error::unsupported()); }
                 let leaf = table.leaf()?;
                 let oid = access
                     .resolver()?

@@ -901,11 +901,15 @@ pub(crate) fn write_failure(
 }
 
 pub(crate) fn deferred_arbiter(table: &catalog::Relation, index: &catalog::IndexDescriptor) -> error::Error {
+    deferred_constraint(table, &index.name)
+}
+
+pub(crate) fn deferred_constraint(table: &catalog::Relation, name: &[u8]) -> error::Error {
     let mut report = Diagnostic::error(SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE,
         "ON CONFLICT does not support deferrable unique constraints/exclusion constraints as arbiters");
     report.schema = Some(table.schema_name.to_string());
     report.table = Some(table.name.to_string());
-    report.constraint = Some(String::from_utf8_lossy(&index.name).into_owned());
+    report.constraint = Some(String::from_utf8_lossy(name).into_owned());
     report.into()
 }
 

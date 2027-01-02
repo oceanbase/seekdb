@@ -41,6 +41,16 @@ pub struct Resolver<'s, 'p> {
     projected: Option<(Oid, &'s query::codec::RecordFields)>,
 }
 
+/// Named partition constraints can participate only when checked immediately.
+pub enum PartitionArbiter {
+    Deferred,
+    Immediate {
+        slots: Vec<usize>,
+        targets: Vec<storage_row::TabletId>,
+        nulls_not_distinct: bool,
+    },
+}
+
 mod aggregate;
 mod cast;
 mod collation;
