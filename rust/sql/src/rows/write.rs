@@ -480,8 +480,11 @@ impl StatementRows<'_, '_> {
         );
         let diagnostic = |error| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, error, storage, row);
         let physical_key = if let Some(targets) = arbiters {
-            if targets.is_empty() {
-                if let Some(key) = storage.indexes().iter().find(|i| i.timing != catalog::ConstraintTiming::Immediate) {
+            if targets.is_empty() || target.is_partitioned() {
+                if let Some((key, _)) = storage.indexes().iter().zip(&leaf.indexes).find(|(key, index)| {
+                    key.timing != catalog::ConstraintTiming::Immediate
+                        && (targets.is_empty() || targets.contains(&index.tablet))
+                }) {
                     return Err(crate::diagnostic::deferred_arbiter(storage, key));
                 }
             }

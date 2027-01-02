@@ -939,7 +939,8 @@ impl Resolver<'_, '_> {
     ) -> Result<(Vec<usize>, Vec<storage_row::TabletId>, bool)> {
         let oid = self.unique_constraint_index(table.oid(), name)?;
         let index = self.reader.require::<IndexEntry>(oid)?;
-        if index.indisunique == 0 || index.indisvalid == 0 || index.indimmediate == 0
+        // Check deferrability after routing so the error identifies the selected leaf.
+        if index.indisunique == 0 || index.indisvalid == 0
             || index.indpred.is_some() || index.indexprs.is_some() {
             return Err(Error::UnsupportedConstraint);
         }

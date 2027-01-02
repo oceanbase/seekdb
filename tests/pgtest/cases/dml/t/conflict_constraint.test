@@ -41,3 +41,11 @@ INSERT INTO cc_orders VALUES (1,NULL,99) ON CONFLICT ON CONSTRAINT cc_order_key 
 INSERT INTO cc_orders VALUES (1,NULL,11) ON CONFLICT ON CONSTRAINT cc_strict DO UPDATE SET amount=excluded.amount;
 SELECT amount FROM cc_orders WHERE id IS NULL;
 DROP TABLE cc_orders;
+CREATE TABLE cc_deferred(k int, v int, CONSTRAINT cc_late UNIQUE(k) DEFERRABLE, CONSTRAINT cc_now UNIQUE(k,v)) PARTITION BY LIST(k);
+CREATE TABLE cc_leaf PARTITION OF cc_deferred DEFAULT;
+INSERT INTO cc_deferred VALUES (1,10);
+--error 55000
+INSERT INTO cc_deferred VALUES (1,20) ON CONFLICT ON CONSTRAINT cc_late DO UPDATE SET v=excluded.v;
+INSERT INTO cc_deferred VALUES (1,10) ON CONFLICT ON CONSTRAINT cc_now DO NOTHING;
+SELECT k,v FROM cc_deferred;
+DROP TABLE cc_deferred;

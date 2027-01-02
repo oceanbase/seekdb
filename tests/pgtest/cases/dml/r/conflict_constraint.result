@@ -20,3 +20,5 @@ cc_west	1	42	100
 cc_east	11	42	250
 amount
 11
+k	v
+1	10
