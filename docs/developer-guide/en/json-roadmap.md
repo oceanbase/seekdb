@@ -2681,6 +2681,10 @@ APIs on r230. The Linux
 downstream results matched the earlier baseline including the
 existing pg024 failure. The external pipeline remains pending.
 
+[Projected scans and encoding](json-projected-scans.md) covers the
+later 16,384-row controls, the full scan matrix, JSONB encoding and
+the remaining performance gaps through r243.
+
 ### SQL/JSON response handling
 
 The [format tests](../../../tests/pgtest/cases/dml/t/sql_json_format.test)
