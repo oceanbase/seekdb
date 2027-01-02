@@ -17,3 +17,13 @@ total	present	ord	extracted	wrong
 131	115	8646	7558	0
 total	last_id
 131	131
+field_sum
+12
+path_sum
+-1
+constant_sum
+12
+rounded_sum
+-3
+wide_sum
+32765

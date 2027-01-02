@@ -56,3 +56,20 @@ SELECT count(*) AS total, max(id) AS last_id FROM js_batch;
 COMMIT;
 DROP TABLE js_batch;
 DROP SEQUENCE js_ord;
+-- Interleave different stored paths, missing keys and nulls. Casts from
+-- JSONB round fractional numbers, while casts from text reject them.
+CREATE TABLE json_numbers(id int, doc jsonb, p jsonpath);
+INSERT INTO json_numbers VALUES (1,'{"n":9,"m":3}','$.m'),(2,'{"n":-4}','$.n'),
+ (3,'{}','$.n'),(4,'{"n":null}','$.n'),(5,NULL,'$.n'),(6,'{"n":7}',NULL);
+SELECT sum((doc->>'n')::int) AS field_sum FROM json_numbers;
+SELECT sum(jsonb_path_query_first(doc,p)::int) AS path_sum FROM json_numbers;
+SELECT sum(jsonb_path_query_first(doc,'$.n')::int) AS constant_sum FROM json_numbers;
+INSERT INTO json_numbers VALUES (7,'{"n":-1.5}','$.n');
+SELECT sum(jsonb_path_query_first(doc,p)::smallint) AS rounded_sum FROM json_numbers;
+--error 22P02
+SELECT sum((doc->>'n')::int) FROM json_numbers;
+INSERT INTO json_numbers VALUES (8,'{"n":32768}','$.n');
+--error 22003
+SELECT sum(jsonb_path_query_first(doc,p)::smallint) FROM json_numbers;
+SELECT sum(jsonb_path_query_first(doc,p)::bigint) AS wide_sum FROM json_numbers;
+DROP TABLE json_numbers;
