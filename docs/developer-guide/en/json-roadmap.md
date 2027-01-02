@@ -1577,6 +1577,141 @@ The broader selection matched the baseline with 30 of 31 passing.
 The remaining pg024 trigger statement snapshot failure and external
 pipeline verification are pending.
 
+### Borrowed SSTable columns
+
+In 56ef6d3d30 the SQL decoder takes a slice of selected field IDs and
+values from a pinned SSTable batch. Up to eight in-block fields use
+stack descriptors. The batch owns the payloads for the duration of
+the callback. The row layout checks the generation, column IDs, nulls
+and physical types and supplies missing values using the same logic as
+for framed images. Wider selections and overflow fields use the owned
+row image. Raw reads, version selection and overlay visibility retain
+their existing contracts.
+
+In e74b66709d a borrowed JSONB or JSONPath field that needs a copy can
+keep up to 38 bytes inside the scalar allocation on a 64-bit system.
+The cached text length uses one machine word. The fixed charge including
+the Arc header stayed at 96 bytes in a Linux x86-64 Release probe of
+`ScalarValue::retained_payload_bytes`. For fields copied from outside a
+shared owner's byte range, the 22-byte program for `$.n` went from
+123 to 101 charged bytes. The 34-byte encoding of `{"n":2048,"pad":""}`
+went from 152 to 118. A 60-byte encoding with a 26-character pad
+stayed at 204. These are statement memory charges. They exclude
+allocator rounding and do not measure process RSS. No resident cache,
+plan cache or expression compiler was added.
+
+#### Release comparison
+
+[Raw measurements](json-borrowed-columns.json) use the same shared
+Linux host, Release builds, client and SQL thread placement as the
+preceding SSTable comparison. Assign A through D to ebb224504e
+(r204final), 56ef6d3d30 (r205), e74b66709d (r206) and PostgreSQL 19
+154617c64f (pg). Use fresh servers in orders ABDC, BCAD, CDBA, DACB,
+CDBA, DACB, ABDC and BCAD with the
+[comparison driver](../../../tests/pg_regress/json_stream_compare.py)
+and `--sql-cpu 7 --rounds 8 --workloads committed storage`.
+Each run measures the committed tables first, drops them and recreates
+the same data inside a transaction for the storage group. Each query
+runs once for warmup and then in both directions each round. All 20480
+timed answers were checked. This includes 128 samples per query per
+server. Setup and cleanup are outside the timer.
+
+The table reports median elapsed ms including the client round trip.
+Speed is PG time divided by r206 time. Changes compare r206 against
+r204final for median elapsed time and SQL thread CPU time. P95 uses
+nearest rank. Other jobs ran on the host during the experiment.
+
+| Query | r204final | r205 | r206 | PG19 | Speed | Elapsed change | CPU change | Old P95 | New P95 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `committed-small_id` | 0.630 | 0.671 | 0.628 | 0.318 | 50.7% | -0.4% | -2.3% | 1.545 | 1.947 |
+| `committed-small_member` | 0.857 | 0.792 | 0.748 | 0.321 | 42.9% | -12.7% | -4.0% | 1.437 | 1.272 |
+| `committed-small_stored` | 0.684 | 0.736 | 0.704 | 0.306 | 43.5% | +2.9% | +0.2% | 1.213 | 1.132 |
+| `committed-small_constant` | 0.747 | 0.773 | 0.719 | 0.324 | 45.0% | -3.6% | -0.3% | 1.536 | 1.483 |
+| `committed-small_table` | 0.808 | 0.800 | 0.784 | 0.380 | 48.4% | -3.0% | -3.3% | 1.939 | 1.822 |
+| `committed-large_id` | 0.590 | 0.626 | 0.582 | 0.290 | 49.9% | -1.4% | -2.7% | 1.509 | 2.848 |
+| `committed-large_member` | 3.214 | 3.296 | 3.098 | 2.337 | 75.4% | -3.6% | -5.2% | 5.162 | 5.194 |
+| `committed-large_stored` | 3.117 | 3.164 | 3.024 | 2.284 | 75.6% | -3.0% | -3.5% | 5.778 | 5.646 |
+| `committed-large_constant` | 3.192 | 3.195 | 3.199 | 2.339 | 73.1% | +0.2% | -0.8% | 4.664 | 3.912 |
+| `committed-large_table` | 2.386 | 2.344 | 2.327 | 2.987 | 128.3% | -2.5% | -2.9% | 3.957 | 6.092 |
+| `committed-unused_id` | 0.676 | 0.694 | 0.698 | 0.317 | 45.4% | +3.2% | -1.8% | 2.192 | 2.397 |
+| `committed-unused_member` | 0.983 | 0.986 | 0.950 | 0.370 | 38.9% | -3.4% | -7.4% | 2.177 | 2.030 |
+| `committed-unused_stored` | 0.835 | 0.847 | 0.841 | 0.372 | 44.2% | +0.8% | -0.7% | 5.034 | 4.068 |
+| `committed-unused_constant` | 0.857 | 0.867 | 0.851 | 0.340 | 40.0% | -0.7% | -0.3% | 2.448 | 1.741 |
+| `committed-unused_table` | 0.846 | 0.860 | 0.812 | 0.374 | 46.0% | -4.0% | -1.4% | 1.817 | 1.806 |
+| `committed-many_id` | 3.576 | 3.259 | 3.186 | 0.620 | 19.5% | -10.9% | -9.6% | 5.523 | 4.664 |
+| `committed-many_member` | 6.633 | 6.168 | 5.710 | 1.048 | 18.4% | -13.9% | -10.8% | 9.327 | 8.525 |
+| `committed-many_stored` | 7.509 | 7.324 | 6.996 | 1.568 | 22.4% | -6.8% | -6.8% | 10.684 | 10.013 |
+| `committed-many_constant` | 6.777 | 6.575 | 6.273 | 1.398 | 22.3% | -7.4% | -7.5% | 9.296 | 8.753 |
+| `committed-many_table` | 10.436 | 9.912 | 9.459 | 2.420 | 25.6% | -9.4% | -9.2% | 13.433 | 12.460 |
+| `storage-small_id` | 3.109 | 3.360 | 3.141 | 0.566 | 18.0% | +1.0% | -1.4% | 5.246 | 7.246 |
+| `storage-small_member` | 5.232 | 5.160 | 5.060 | 0.643 | 12.7% | -3.3% | -1.5% | 12.615 | 11.928 |
+| `storage-small_stored` | 4.480 | 4.376 | 4.171 | 0.620 | 14.9% | -6.9% | -3.9% | 11.964 | 9.871 |
+| `storage-small_constant` | 4.693 | 4.755 | 4.278 | 0.683 | 16.0% | -8.8% | -6.8% | 14.741 | 12.374 |
+| `storage-small_table` | 4.043 | 4.080 | 3.766 | 0.758 | 20.1% | -6.9% | -4.4% | 15.230 | 12.164 |
+| `storage-large_id` | 3.674 | 3.735 | 3.565 | 0.641 | 18.0% | -3.0% | -3.7% | 10.658 | 13.477 |
+| `storage-large_member` | 6.238 | 6.085 | 5.976 | 2.826 | 47.3% | -4.2% | -4.2% | 12.768 | 18.657 |
+| `storage-large_stored` | 4.496 | 4.740 | 4.467 | 2.675 | 59.9% | -0.6% | -5.1% | 13.698 | 11.054 |
+| `storage-large_constant` | 4.842 | 4.634 | 4.500 | 2.759 | 61.3% | -7.1% | -2.8% | 13.502 | 9.389 |
+| `storage-large_table` | 3.832 | 4.117 | 3.774 | 3.426 | 90.8% | -1.5% | -0.6% | 7.738 | 8.819 |
+| `storage-unused_id` | 3.317 | 3.752 | 3.498 | 0.588 | 16.8% | +5.5% | -2.5% | 10.670 | 10.001 |
+| `storage-unused_member` | 5.566 | 5.868 | 5.622 | 0.666 | 11.8% | +1.0% | -1.5% | 12.655 | 12.134 |
+| `storage-unused_stored` | 4.580 | 4.617 | 4.389 | 0.680 | 15.5% | -4.2% | -4.7% | 12.410 | 12.311 |
+| `storage-unused_constant` | 4.416 | 4.793 | 4.553 | 0.721 | 15.8% | +3.1% | +1.6% | 9.595 | 11.956 |
+| `storage-unused_table` | 3.707 | 3.722 | 3.604 | 0.709 | 19.7% | -2.8% | +1.2% | 10.486 | 8.949 |
+| `storage-many_id` | 5.998 | 6.082 | 6.159 | 0.826 | 13.4% | +2.7% | -1.3% | 9.723 | 12.811 |
+| `storage-many_member` | 10.742 | 11.299 | 11.381 | 1.262 | 11.1% | +5.9% | +0.4% | 19.580 | 22.021 |
+| `storage-many_stored` | 12.423 | 12.517 | 11.694 | 1.849 | 15.8% | -5.9% | -4.5% | 42.437 | 33.824 |
+| `storage-many_constant` | 11.953 | 12.740 | 11.980 | 1.982 | 16.5% | +0.2% | +0.4% | 34.480 | 33.811 |
+| `storage-many_table` | 15.219 | 15.322 | 15.395 | 3.127 | 20.3% | +1.2% | -2.3% | 50.725 | 42.923 |
+
+All five committed 2048-row queries improved. Reading a member saved
+13.9% elapsed time and using a stored path saved 6.8%. These workloads
+still reach only 18.4% to 25.6% of PG throughput. The transaction-local
+member query took 5.9% longer with a 0.4% increase in median SQL CPU.
+Its P95 rose from 19.580 to 22.021 ms. The transaction-local stored
+path saved 5.9% elapsed time. These results leave substantial work in
+the scan and execution layers.
+
+Separate `perf record -e cpu-clock:u -F 997` runs sampled the SQL thread
+on CPU 7. The committed fixture ran 1400 repetitions per query with
+four-second sampling windows. For the integer control, member and stored
+path, the memmove shares changed from 4.28%, 4.21% and 6.88% to
+2.25%, 3.38% and 5.66%. The profiles covered only part of each loop.
+For transaction-local data, 800 repetitions with five-second windows
+yielded 1361 member and 1364 stored-path samples. The latter still
+showed framed field reads and expression evaluation. No single symbol
+explains the elapsed gap. Measuring the cost of producing a full SQL
+row for a narrow projection remains a priority.
+
+#### Verification
+
+The [storage test](../../../rust/storage/tests/blocks.rs) alternates
+raw and decoded pulls through refills in both directions, checking
+versions, nulls, empty strings and writer IDs. The
+[value test](../../../rust/values/tests/json_storage.rs) overwrites
+source bytes and checks binary and textual output and stable charges.
+Removing the writer and forcing small copies into a separate vector
+each failed the corresponding test.
+
+The [SQL case](../../../tests/pgtest/cases/dml/t/json_storage_hold.test)
+covers 4097 rows, a dropped column, two generations of defaults,
+a cursor, updates, a delete and savepoint rollback. The results
+matched PG19. Another 72 queries varied the projection across the
+eight-field boundary on 2101 rows before changes, after changes and
+after rollback. All three builds matched PG19.
+
+Release CI passed 115 cases including the nine adapted JSON suites.
+The 139 storage and engine tests, 27 JSON and executor tests, three
+value tests, pgtest selections of 7, 169 and 106 cases, the 480-query
+matrix, 3084 generated statements, 2048 filter checks, 1477 numeric
+checks and 288 slot queries passed. Architecture checks passed and
+Clippy completed with existing warnings.
+
+All 26 local Linux seekdb_test JSON cases passed without changes to
+their value and metadata assertions. The 31-case selection matched
+the baseline including the existing pg024 trigger snapshot failure.
+The external pipeline remains pending.
+
 ### SQL/JSON response handling
 
 The [format tests](../../../tests/pgtest/cases/dml/t/sql_json_format.test)
