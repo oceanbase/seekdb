@@ -156,3 +156,15 @@ DROP TABLE jt_cursor;
 SELECT * FROM JSON_TABLE('[{"a":1},{"z":2},{"a":null},{"a":[1,2]},[{"a":3}]]', '$[*]'
  COLUMNS(i FOR ORDINALITY, a int DEFAULT 42 ON EMPTY, b boolean EXISTS PATH 'strict $.a' UNKNOWN ON ERROR,
  c boolean EXISTS PATH '$.a', d text PATH '$.a')) jt;
+-- One root row per non-null document. A later column can require coercion
+-- after an earlier column already matched. Do not emit a partial row.
+CREATE TEMP TABLE jt_root(id int, doc jsonb);
+INSERT INTO jt_root VALUES (1,'{"n":1,"b":true,"s":"hi"}'),(2,'{"n":2,"b":"true","s":1}'),
+ (3,'{}'),(4,NULL),(5,'[{"n":4}]'),(6,'{"n":"5","b":false}'),(7,'{"n":null,"b":true}'),
+ (8,'{"n":8,"b":null}'),(9,'null'),(10,'{"n":-73,"s":"hello"}'),(11,'7'),(12,'{"n":32,"s":"ok","b":true}');
+SELECT id,n,b,s,has_n FROM jt_root r, LATERAL JSON_TABLE(r.doc,'$'
+ COLUMNS(n int, b boolean, s text, has_n boolean EXISTS PATH '$.n')) jt ORDER BY id;
+SELECT sum(n) AS total FROM jt_root r, LATERAL JSON_TABLE(r.doc,'$' COLUMNS(n int)) jt;
+SELECT count(*) AS rows_seen FROM jt_root r, LATERAL JSON_TABLE(r.doc,'$' COLUMNS(n int)) jt;
+SELECT sum(n+m) AS doubled FROM jt_root r, LATERAL JSON_TABLE(r.doc,'$' COLUMNS(n int, m int PATH '$.n')) jt;
+DROP TABLE jt_root;

@@ -192,3 +192,21 @@ i	a	b	c	d
 3	NULL	t	t	NULL
 4	NULL	t	t	NULL
 5	3	NULL	t	3
+id	n	b	s	has_n
+1	1	t	hi	t
+2	2	t	1	t
+3	NULL	NULL	NULL	f
+5	4	NULL	NULL	t
+6	5	f	NULL	t
+7	NULL	t	NULL	t
+8	8	NULL	NULL	t
+9	NULL	NULL	NULL	f
+10	-73	NULL	hello	t
+11	NULL	NULL	NULL	f
+12	32	t	ok	t
+total
+-21
+rows_seen
+11
+doubled
+-42
