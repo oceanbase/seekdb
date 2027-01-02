@@ -414,6 +414,8 @@ pub enum Error {
     TupleDeleted,
     #[error("database does not exist")]
     DatabaseNotFound,
+    #[error(r#"too many connections for role "{0}""#)]
+    RoleConnectionLimit(String),
     #[error("role does not exist")]
     RoleNotFound,
     #[error("role {0} was concurrently dropped")]

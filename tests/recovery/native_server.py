@@ -229,6 +229,80 @@ def run_password_login(binary, work):
             assert cursor.fetchone() == (1,)
 
 
+def check_role_limits(port, admin):
+    password = secrets.token_hex(16)
+    admin.execute(f"CREATE ROLE limited LOGIN CONNECTION LIMIT 1 PASSWORD '{password}'")
+    admin.execute(f"CREATE ROLE peer_login LOGIN CONNECTION LIMIT 1 PASSWORD '{password}'")
+    admin.execute(f"CREATE ROLE exempt LOGIN SUPERUSER CONNECTION LIMIT 0 PASSWORD '{password}'")
+
+    def login(user="limited", database="test", secret=password, **options):
+        return psycopg.connect(host="127.0.0.1", port=port, user=user, password=secret,
+                               dbname=database, sslmode="disable", autocommit=True, connect_timeout=5, **options)
+
+    full = 'too many connections for role "limited"'
+
+    def denied(message=full, **options):
+        try:
+            login(**options).close()
+        except psycopg.OperationalError as error:
+            assert message in str(error), error
+        else:
+            raise AssertionError(f"expected {message}")
+
+    def reconnect():
+        # A close and the next startup can arrive on different workers.
+        deadline = time.monotonic() + 3
+        while True:
+            try:
+                return login()
+            except psycopg.OperationalError as error:
+                if full not in str(error) or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.01)
+
+    with closing(login()) as first:
+        # A client that has never issued a query still owns a slot.
+        denied()
+        denied(database="postgres")
+        denied("authentication failed", secret=secrets.token_hex(16))
+        with closing(login("peer_login")), closing(login("exempt")), closing(login("exempt")):
+            admin.execute("ALTER ROLE limited CONNECTION LIMIT 2")
+            with closing(login()) as second:
+                denied()
+                admin.execute("ALTER ROLE limited CONNECTION LIMIT 0")
+                assert first.execute("SELECT 1").fetchone() == second.execute("SELECT 1").fetchone() == (1,)
+                denied()
+
+    denied()
+    admin.execute("ALTER ROLE limited CONNECTION LIMIT -1")
+    with closing(login()), closing(login()), closing(login()):
+        admin.execute("ALTER ROLE limited CONNECTION LIMIT 1")
+        denied()
+    with closing(reconnect()):
+        denied()
+    denied("unrecognized configuration parameter", options="-c nonexistent_login_option=1")
+    with closing(reconnect()):
+        denied()
+
+    # Keep winners connected until every contender has received a decision.
+    for _ in range(3):
+        start = Barrier(8)
+
+        def race(_):
+            start.wait(timeout=5)
+            try:
+                return login()
+            except psycopg.OperationalError as error:
+                assert full in str(error), error
+                return None
+
+        with ThreadPoolExecutor(max_workers=start.parties) as pool, ExitStack() as clients:
+            winners = [clients.enter_context(closing(c)) for c in pool.map(race, range(start.parties)) if c]
+            assert len(winners) == 1, len(winners)
+            assert winners[0].execute("SELECT current_user").fetchone() == ("limited",)
+    admin.execute("DROP ROLE limited,peer_login,exempt")
+
+
 def run_role_login(binary, work):
     directory = work / "role-login"
     log = work / "role-login.log"
@@ -252,6 +326,7 @@ def run_role_login(binary, work):
 
     with server(binary, directory, bootstrap, log, stop=signal.SIGTERM) as port:
         with closing(connect(port, bootstrap)) as admin:
+            check_role_limits(port, admin)
             admin.execute("SET scram_iterations = 8192")
             admin.execute("BEGIN")
             admin.execute(f"CREATE ROLE app_login LOGIN PASSWORD '{first}'")

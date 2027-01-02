@@ -22,6 +22,7 @@ use std::sync::{Arc, Mutex};
 #[derive(Default)]
 pub struct Directory {
     state: Mutex<HashMap<String, Admission>>,
+    roles: Mutex<HashMap<u32, usize>>,
     disconnected: std::sync::Condvar,
 }
 
@@ -32,12 +33,38 @@ enum Admission {
 
 pub struct Connection {
     guard: AdmissionGuard,
+    login: Option<u32>,
     pub(super) db: DatabaseId,
 }
 
 impl Connection {
     pub fn name(&self) -> &str {
         &self.guard.name
+    }
+
+    /// Count the authenticated role across all databases, even if it is
+    /// currently unlimited. ALTER ROLE can lower its limit while it is online.
+    pub fn admit_role(&mut self, role: &super::LoginRole) -> Result<()> {
+        if self.login.is_some() { return Err(Error::InvalidCatalog); }
+        let mut roles = self.guard.directory.roles.lock().unwrap();
+        let active = roles.get(&role.id).copied().unwrap_or(0);
+        if !role.superuser && role.connection_limit >= 0 && active >= role.connection_limit.try_into()? {
+            return Err(Error::RoleConnectionLimit(role.name.clone()));
+        }
+        roles.insert(role.id, active + 1);
+        self.login = Some(role.id);
+        Ok(())
+    }
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        let Some(id) = self.login else { return };
+        let mut roles = self.guard.directory.roles.lock().unwrap();
+        if let Some(active) = roles.get_mut(&id) {
+            *active -= 1;
+            if *active == 0 { roles.remove(&id); }
+        }
     }
 }
 
@@ -70,7 +97,7 @@ impl Directory {
         };
         let snapshot = engine.current_view()?;
         let db = ClusterCatalog.shared(&snapshot).database(name)?.db;
-        Ok(Connection { guard, db })
+        Ok(Connection { guard, db, login: None })
     }
     pub fn start_drop(self: &Arc<Self>, name: &str) -> Option<AdmissionGuard> {
         // A client close and the next connection's DROP can arrive on

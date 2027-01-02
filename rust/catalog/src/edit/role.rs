@@ -35,7 +35,7 @@ impl Role {
             rolcanlogin: options.login.unwrap_or(false).into(),
             rolreplication: 0,
             rolbypassrls: options.bypassrls.unwrap_or(false).into(),
-            rolconnlimit: -1,
+            rolconnlimit: options.connection_limit.unwrap_or(-1).into(),
             rolpassword: options.password.flatten(),
             rolvaliduntil: None,
         }
@@ -127,6 +127,7 @@ impl Reader<'_> {
 #[derive(Default, Clone)]
 pub struct RoleOptions {
     pub login: Option<bool>,
+    pub connection_limit: Option<i32>,
     pub inherit: Option<bool>,
     pub superuser: Option<bool>,
     pub createrole: Option<bool>,
@@ -217,19 +218,23 @@ impl ClusterEdit<'_> {
         }
         let attributes = [options.login, options.inherit, options.superuser, options.createdb,
             options.createrole, options.bypassrls];
+        let changes_attributes = options.connection_limit.is_some() || attributes.iter().any(Option::is_some);
         // Never turn password authentication back into passwordless local access.
         let root_password_change = before.oid == SUPERUSER && superuser
-            && attributes.iter().all(Option::is_none) && matches!(options.password, Some(Some(_)));
+            && !changes_attributes && matches!(options.password, Some(Some(_)));
         if before.oid < Oid(FIRST) && !root_password_change {
             return Err(Error::PermissionDenied("alter role"));
         }
-        if attributes.iter().any(Option::is_some) {
+        if changes_attributes {
             w.read.check_role_admin(actor, &before, "alter")?;
             w.read.check_role_attributes(actor, &options, false)?;
         }
         let mut after = before.clone();
         if let Some(verifier) = options.password {
             after.rolpassword = verifier;
+        }
+        if let Some(value) = options.connection_limit {
+            after.rolconnlimit = value.into();
         }
         if let Some(value) = options.login {
             after.rolcanlogin = value.into();

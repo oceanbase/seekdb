@@ -258,6 +258,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             Catalog::DatabaseExists => Some(SqlState::DUPLICATE_DATABASE),
             Catalog::CannotOpenRelation(_) | Catalog::TupleUpdated | Catalog::TupleDeleted => Some(SqlState::INTERNAL_ERROR),
             Catalog::DatabaseNotFound => Some(SqlState::INVALID_CATALOG_NAME),
+            Catalog::RoleConnectionLimit(_) => Some(SqlState::TOO_MANY_CONNECTIONS),
             Catalog::IdExhausted => Some(SqlState::PROGRAM_LIMIT_EXCEEDED),
             Catalog::SchemaExists => Some(SqlState::DUPLICATE_SCHEMA),
             Catalog::SchemaNotFound | Catalog::MissingSchema(_) => Some(SqlState::INVALID_SCHEMA_NAME),

@@ -30,8 +30,9 @@ use async_trait::async_trait;
 use futures_channel::oneshot;
 use futures_util::{SinkExt, StreamExt};
 use pgwire::api::auth::sasl::scram::{ScramAuth, ScramSecret};
-use pgwire::api::auth::sasl::SASLAuthStartupHandler;
-use pgwire::api::auth::{self, AuthSource, LoginInfo, Password, StartupHandler};
+use pgwire::api::auth::mechanism::AuthMechanismFactory;
+use pgwire::api::auth::sasl::SaslMechanisms;
+use pgwire::api::auth::{self, AuthDriver, AuthOutcome, AuthSource, LoginInfo, Password, StartupHandler};
 use pgwire::api::cancel::DefaultCancelHandler;
 use pgwire::api::portal::{Format, Portal, PortalExecutionState};
 use pgwire::api::query::{ExtendedQueryHandler, SimpleQueryHandler};
@@ -40,7 +41,7 @@ use pgwire::api::stmt::{QueryParser, StoredStatement};
 use pgwire::api::store::{Entry, PortalStore};
 use pgwire::api::{
     ClientInfo, ClientPortalStore, ConnectionGuard, ConnectionHandle, ConnectionManager,
-    ErrorHandler, PidSecretKeyGenerator, RandomPidSecretKeyGenerator, DEFAULT_NAME,
+    ErrorHandler, RandomPidSecretKeyGenerator, DEFAULT_NAME,
 };
 use pgwire::error::{PgWireError, PgWireResult};
 use pgwire::messages::extendedquery::{
@@ -136,15 +137,11 @@ impl Server {
         });
         Arc::new(Login {
             local_only: self.local_only,
-            // Challenges are per login, but both login paths must allocate
-            // unique PIDs in the listener's cancellation registry.
-            backend_ids: Arc::clone(&self.backend_ids),
-            handler: SASLAuthStartupHandler::new(Arc::new(parameters::Provider))
-                .with_pid_secret_key_generator(self.backend_ids.clone())
-                .with_scram(ScramAuth::new(account.clone())),
+            driver: AuthDriver::new(parameters::Provider)
+                .with_pid_secret_key_generator(self.backend_ids.clone()),
+            mechanisms: SaslMechanisms::new(vec![Arc::new(ScramAuth::new(account.clone()))]),
             account,
             session,
-            scram_challenge: Default::default(),
         })
     }
 }
@@ -197,10 +194,9 @@ enum Batch {
 struct Login {
     account: Arc<Account>,
     local_only: bool,
-    backend_ids: Arc<RandomPidSecretKeyGenerator>,
-    handler: SASLAuthStartupHandler<parameters::Provider>,
+    driver: AuthDriver<parameters::Provider>,
+    mechanisms: SaslMechanisms,
     session: Arc<ProtocolSession>,
-    scram_challenge: std::sync::atomic::AtomicBool,
 }
 
 #[async_trait]
@@ -215,31 +211,33 @@ impl StartupHandler for Login {
         C::Error: std::fmt::Debug,
         PgWireError: From<C::Error>,
     {
-        // Acquire the database guard before pgwire can send ReadyForQuery.
-        // A failed handshake drops the session along with the connection.
-        if let PgWireFrontendMessage::Startup(startup) = &message {
-            // A new passwordless instance accepts only local bootstrap access.
-            // Once root has a verifier, even loopback clients must prove it.
-            if self.local_only {
-                let user = startup.parameters.get("user").map_or("", String::as_str);
-                let role = self.account.lookup(user)?;
-                if user == "root" && !role.has_password() {
-                    auth::protocol_negotiation(client, startup).await?;
-                    auth::save_startup_parameters_to_metadata(client, startup);
-                    self.admit(client, &role)?;
-                    let (pid, secret) = self.backend_ids.generate(client);
-                    client.set_pid_and_secret_key(pid, secret);
-                    return auth::finish_authentication(client, &parameters::Provider).await;
+        let outcome = match message {
+            PgWireFrontendMessage::Startup(startup) => {
+                auth::protocol_negotiation(client, &startup).await?;
+                auth::save_startup_parameters_to_metadata(client, &startup);
+                if self.local_only {
+                    let user = startup.parameters.get("user").map_or("", String::as_str);
+                    let role = self.account.lookup(user)?;
+                    if user == "root" && !role.has_password() {
+                        self.admit(client, &role)?;
+                        return self.driver.complete_authentication(client, None).await;
+                    }
                 }
+                self.driver.begin_authentication(client, self.mechanisms.create()).await?
             }
-        }
-        if matches!(message, PgWireFrontendMessage::PasswordMessageFamily(_))
-            && self.scram_challenge.swap(true, std::sync::atomic::Ordering::Relaxed)
-        {
+            PgWireFrontendMessage::PasswordMessageFamily(message) => {
+                self.driver.advance_authentication(client, message).await?
+            }
+            _ => return Ok(()),
+        };
+        // Only an authenticated client can consume a slot or learn that the
+        // role is full. Admission must still precede ReadyForQuery.
+        if let AuthOutcome::Authenticated { final_message, .. } = outcome {
             let role = self.account.role.get().ok_or_else(|| PgWireError::InvalidPassword(String::new()))?;
             self.admit(client, role)?;
+            self.driver.complete_authentication(client, final_message).await?;
         }
-        self.handler.on_startup(client, message).await
+        Ok(())
     }
 }
 
