@@ -25,9 +25,20 @@ from contextlib import ExitStack
 import json
 import os
 import subprocess
+import time
 
 from json_gin_compare import PostgresSession, Session
 from json_stream_bench import default_items, storage_workload, workload
+
+
+def sparse_tables(rows):
+    for width in (0, 64, 256):
+        name = f"json_scan_{width}"
+        unused = "".join(f" spare{n} int," for n in range(width))
+        create = f"CREATE TABLE {name}(id int PRIMARY KEY,{unused} doc jsonb, path jsonpath);"
+        insert = f"""INSERT INTO {name} (id, doc, path)
+SELECT i, jsonb_build_object('n', i), '$.n'::jsonpath FROM generate_series(1,{rows}) s(i);"""
+        yield width, name, create, insert
 
 
 def sparse_workload():
@@ -36,14 +47,9 @@ def sparse_workload():
     queries = {}
     tables = []
     rows = 2048
-    for width in (0, 64, 256):
-        name = f"json_scan_{width}"
+    for width, name, create, insert in sparse_tables(rows):
         tables.append(name)
-        unused = "".join(f" spare{n} int," for n in range(width))
-        setup += f"""CREATE TABLE {name}(id int PRIMARY KEY,{unused} doc jsonb, path jsonpath);
-INSERT INTO {name} (id, doc, path)
-SELECT i, jsonb_build_object('n', i), '$.n'::jsonpath FROM generate_series(1,{rows}) s(i);
-"""
+        setup += create + "\n" + insert + "\n"
         for label, expr in (
             ("member", "(doc->>'n')::int"),
             ("stored", "jsonb_path_query_first(doc,path)::int"),
@@ -52,12 +58,51 @@ SELECT i, jsonb_build_object('n', i), '$.n'::jsonpath FROM generate_series(1,{ro
     return setup, queries, "DROP TABLE " + ", ".join(tables) + ";"
 
 
+def sparse_writes(sessions, rounds):
+    """Time the insert alone. Validate each result before rolling it back."""
+    order = list(sessions)
+    rows = 2048
+    results = {}
+    for width, name, create, insert in sparse_tables(rows):
+        def measure(session):
+            session.send("BEGIN; " + create)
+            try:
+                cpu = session.cpu()
+                start = time.perf_counter_ns()
+                session.send(insert)
+                elapsed = time.perf_counter_ns() - start
+                cpu = session.cpu() - cpu
+                actual = session.send(
+                    f"SELECT count(*), sum(jsonb_path_query_first(doc,path)::int) FROM {name};"
+                )
+                if actual != [f"{rows}|{rows * (rows + 1) // 2}"]:
+                    raise ValueError(f"Unexpected insert result for {name}: {actual}")
+                return {"cpu_ms": cpu / 1e6, "elapsed_ms": elapsed / 1e6}
+            finally:
+                session.send("ROLLBACK;")
+
+        samples = {label: [] for label in order}
+        for session in sessions.values():
+            measure(session)
+        for _ in range(rounds):
+            for label in order + order[::-1]:
+                samples[label].append(measure(sessions[label]))
+        results[f"sparse_insert-{width}"] = samples
+    return results
+
+
 def compare(sessions, workloads, rounds):
     order = list(sessions)
     results = {}
     for group in workloads:
         cleanup = "ROLLBACK;"
-        if group in ("committed", "isolated", "entropy", "sparse"):
+        if group == "sparse_insert":
+            results.update(sparse_writes(sessions, rounds))
+            continue
+        if group == "sparse_tx":
+            setup, queries, _ = sparse_workload()
+            setup += "SET LOCAL work_mem = '64kB';"
+        elif group in ("committed", "isolated", "entropy", "sparse"):
             if group == "sparse":
                 setup, queries, drop = sparse_workload()
             else:
@@ -96,7 +141,7 @@ def main():
     parser.add_argument("--sql-cpu", type=int, help="pin only each SQL serving thread to this Linux CPU")
     groups = ("controls", "chained", "projection", "batch")
     parser.add_argument(
-        "--workloads", nargs="+", choices=groups + ("filters", "first", "ranges", "typed", "storage", "committed", "isolated", "entropy", "sparse"),
+        "--workloads", nargs="+", choices=groups + ("filters", "first", "ranges", "typed", "storage", "committed", "isolated", "entropy", "sparse", "sparse_tx", "sparse_insert"),
         default=groups, help="committed, isolated, entropy and sparse create and drop persistent fixtures in test databases",
     )
     args = parser.parse_args()
